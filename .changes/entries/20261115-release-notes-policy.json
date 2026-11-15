@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "changes": [
+    {
+      "zh": "精简更新日志的默认兼容说明，仅保留版本基线、保存行为与功能边界。",
+      "en": "Simplified the default release compatibility note to retain version baselines, persistence behavior, and feature limits."
+    }
+  ]
+}

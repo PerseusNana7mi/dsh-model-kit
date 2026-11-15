@@ -7,7 +7,7 @@
 
 [![npm version](https://img.shields.io/npm/v/dsh-model-kit?style=flat&label=version&color=D97757)](https://www.npmjs.com/package/dsh-model-kit)
 [![monthly downloads](https://img.shields.io/npm/dm/dsh-model-kit?style=flat&label=downloads&color=D97757)](https://www.npmjs.com/package/dsh-model-kit)
-[![dsh.so install · dsh 0.2.1-alpha.2](https://www.dsh.so/badge/install/dsh-model-kit@0.2.1-alpha.2.svg)](https://www.dsh.so/artifact/dsh-model-kit/)
+[![dsh.so install · dsh 0.2.2-rc.1](https://cdn.dsh.so/badge/install/dsh-model-kit@0.2.2-rc.1.svg)](https://www.dsh.so/artifact/dsh-model-kit/?ref=badge-install)
 [![license](https://img.shields.io/badge/license-MIT-2EA44F?style=flat)](LICENSE)
 
 </div>

@@ -122,6 +122,7 @@ test('notes include only new entries, ordered deterministically, with matching b
   assert.match(notes, /^## 更新内容\n\n- 新增检查。\n- 修复模型价格保存。\n\n## Changes\n/)
   assert.match(notes, /- Added validation.\n- Fixed model price persistence./)
   assert.match(notes, /适用于 DSH Desktop 0.2.x/)
+  assert.doesNotMatch(notes, /真实.*(?:桌面|Desktop)|维护者|maintainer|acceptance/i)
   assert.doesNotMatch(notes, /Previously released/)
 })
 

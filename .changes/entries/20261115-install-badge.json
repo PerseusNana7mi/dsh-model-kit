@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "changes": [
+    {
+      "zh": "更新中英文 README 的 dsh.so 安装徽章，使用 DSH 0.2.2-rc.1 的 CDN 图片及带来源标记的安装链接。",
+      "en": "Updated the dsh.so install badge in both READMEs to use the DSH 0.2.2-rc.1 CDN image and installation link with a referral parameter."
+    }
+  ]
+}
