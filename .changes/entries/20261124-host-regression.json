@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "changes": [
+    {
+      "zh": "CI 和发布检查统一使用项目锁文件中的 DSH 测试基线，取消旧宿主的独立回归任务。",
+      "en": "CI and release checks now use the DSH baseline in the project lockfile. The separate regression run for the older host has been retired."
+    }
+  ]
+}

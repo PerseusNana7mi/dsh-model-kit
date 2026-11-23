@@ -7,7 +7,7 @@ import { SettingsPage } from './SettingsPage.js'
 import css from './style.css'
 import { readableError } from '../core/errors.js'
 
-// Public Desktop 0.2.0-rc.2 client event, also used by the official Models page.
+// Public Desktop client event, also used by the official Models page.
 declare module '@deepseek-ai/cordis' {
   interface Events {
     'connection/reset'(): void

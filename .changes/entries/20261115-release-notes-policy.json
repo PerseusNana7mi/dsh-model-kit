@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "changes": [
     {
-      "zh": "精简更新日志的默认兼容说明，仅保留版本基线、保存行为与功能边界。",
-      "en": "Simplified the default release compatibility note to retain version baselines, persistence behavior, and feature limits."
+      "zh": "精简中英文 README 和发布说明中的兼容信息，并在开发文档中集中说明测试范围。",
+      "en": "Simplified compatibility information in both READMEs and the release notes, and consolidated test coverage details in the development guide."
     }
   ]
 }

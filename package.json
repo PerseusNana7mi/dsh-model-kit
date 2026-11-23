@@ -85,8 +85,7 @@
     "release:notes": "node scripts/release.mjs notes",
     "lint": "eslint src --max-warnings 0",
     "format": "prettier --write src scripts test eslint.config.mjs",
-    "format:check": "prettier --check src scripts test eslint.config.mjs",
-    "test:legacy": "node scripts/test-legacy-host.mjs"
+    "format:check": "prettier --check src scripts test eslint.config.mjs"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.0.4 || ~4.1.0",
