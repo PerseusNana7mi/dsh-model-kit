@@ -2,7 +2,7 @@
 
 ## 环境与命令
 
-- Node.js ≥ 22.19；主开发测试依赖锁定 DSH `0.2.2-rc.1`、Cordis `4.1.0`、Loader `1.1.0`，Schemastery 解析为 `3.19.0`。插件依赖 Schemastery `~3.18.5 || ~3.19.0`，与宿主共用一份。对外 peer 使用下述兼容范围。
+- Node.js ≥ 22.19；主开发测试依赖锁定 DSH `0.3.0-rc.1`、Cordis `4.2.0`、Loader `1.2.0`，Schemastery 解析为 `3.20.0`。插件依赖 Schemastery `~3.18.5 || ~3.19.0 || ~3.20.0`，在 0.2.x 与 0.3.x 宿主中均与宿主共用一份。对外 peer 使用下述兼容范围。
 - 使用 `package-lock.json` 安装依赖；锁文件下载地址使用 npm 官方 registry。
 - 浏览器脚本当前使用本机 Microsoft Edge 的 headless 通道，需要已安装 Edge；`npm ci` 不会安装 Edge。
 
@@ -29,13 +29,21 @@ npm pack
 
 ## 宿主版本兼容策略
 
-所有 DSH peer 与 `engines.dsh` 继续使用 `^0.2.0-rc.2 || ^0.2.1-alpha.1 || ^0.2.2-rc.1`，覆盖 `0.2.2-rc.5`，排除 `0.3.0` 及其预发布。`0.2.1-rc.5` 起的[兼容检查器](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.1-rc.5/packages/boot/app-boot/src/plugin-compatibility.ts)在插件自有 `engines.dsh` 存在时只按该字段决定，未声明时才回退 DSH peers。npm 安装仍独立检查 peer 依赖。两处声明应保持一致。Cordis peer 保留 `~4.0.4 || ~4.1.0`、Loader 保留 `~1.0.5 || ~1.1.0`，覆盖当前补丁版本；React 保持 `^18.3.1`。
+所有 DSH peer 与 `engines.dsh` 使用 `^0.2.0-rc.2 || ^0.2.1-alpha.1 || ^0.2.2-rc.1 || ^0.3.0-rc.1`：保留 0.2.x，新增 0.3.0-rc.1 起的 0.3.x，排除早于 rc.1 的 `0.3.0-alpha.*` 以及 `0.4.0` 及其预发布。`0.2.1-rc.5` 起的[兼容检查器](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.1-rc.5/packages/boot/app-boot/src/plugin-compatibility.ts)在插件自有 `engines.dsh` 存在时只按该字段决定，未声明时才回退 DSH peers。npm 安装仍独立检查 peer 依赖。两处声明应保持一致。Cordis peer 为 `^4.0.4`、Loader 为 `^1.0.5`，覆盖 0.2.x 与 0.3.0-rc.1 宿主所用版本，并接受同一主版本内后续的次版本，避免 DSH 后续 rc 升级 Cordis／Loader 次版本时 npm 报告 peer 不满足；主版本变化（Cordis 5、Loader 2）仍需重新适配。插件只通过 Service、Context、fiber.entry 等基础接口使用二者，次版本若有不兼容变化需依赖宿主测试发现。React 保持 `^18.3.1`。Schemastery 仍按次版本列出，因为它是插件自身依赖，范围外的版本会另装一份而不再与宿主共用。
 
-当前宿主检查器使用 `includePrerelease: true`，因此上述范围还允许后续 `0.2.x` 的预发布进入加载检查。npm 默认规则不同：每个新补丁版本的预发布需要显式加入范围；例如 `0.2.3-alpha.1` 会通过 DSH 检查，但不满足 npm 默认 peer 判断。后续支持此类版本时，应核对接口、补充范围并回归测试，不依赖用户强制安装或版本豁免。
+当前宿主检查器（0.3.0-rc.1 中逻辑不变）使用 `includePrerelease: true`，因此上述范围还允许后续 `0.2.x`／`0.3.x` 的预发布进入加载检查。npm 默认规则不同：每个新补丁版本的预发布需要显式加入范围；例如 `0.2.3-alpha.1`、`0.3.1-alpha.1` 会通过 DSH 检查，但不满足 npm 默认 peer 判断。后续支持此类版本时，应核对接口、补充范围并回归测试，不依赖用户强制安装或版本豁免。
 
 `test/peer-compatibility.test.mjs` 调用当前安装宿主的真实检查器，覆盖 engines 优先级、未声明时的 peer 回退、版本边界以及实际安装版本与锁文件一致性。Settings 测试既保留有限字段 fixture，又补充真实 llm-pi-ai 完整 Config schema 的保存与重启检查；后者仍不代表运行了完整适配器服务、internal/config 钩子或真实模型请求。UI 测试使用 Edge 和模拟远程响应，没有覆盖真实 Gateway 的 owner／受限身份授权。当前操作管理 profile 全局配置，未声明 resources 不视为已知缺陷；如以后支持受限连接，需按实际身份和授权策略单独验证，不能把 Web profile 等同于非 owner。
 
-升级到 DSH 0.3 系列前需重新评估接口并更新范围。固定历史源码引用和费用接口研究保留其原版本。
+### DSH 0.3.0-rc.1 适配记录
+
+开发依赖已切换到 0.3.0-rc.1，0.2.x 保留在对外范围内但不再作为本地测试依赖。插件使用的 Settings（describe／mutate／writable、revision、secrets）、LLM（listConfigurableProviders、discoverModels 及 settingsNs／settingsPath／declared 字段）、Typert（TypertRemoteService、InvocationDescriptor、codec.create、RemoteError 及 gateway 错误码）和 llm-pi-ai 的 models／modelOverrides 字段签名与 0.2.2-rc.1 一致，源码无需修改。0.3.0-rc.1 中 RemoteError 改为继承 HarnessError，构造参数不变。插件自带 Zod 4.3.6 仍与宿主所用 Zod 分开打包，未改变。
+
+测试侧仅 Settings 集成夹具需要补充 ProfileContext 新字段 `overlayPaths`（0.3 从覆盖文件路径读取，0.2.x 使用 `overlays`，夹具同时提供两者）。
+
+**已知限制：独立供应商行暂不支持。** 0.3 的 llm-pi-ai 新增 `@deepseek-ai/dsh-llm-pi-ai/provider` 供应商行，配置由该行自身的 Loader entry 承载，目录中 `settingsNs` 为行 id、`settingsPath` 为空。插件仍只识别 `modelNamespace` 下 `providers` 字典中的路由，因此供应商行添加的路由不会出现在列表中，也不会被插件编辑；这不会误写配置。支持该形式需要按行 entry 读取与写入、处理首页／覆盖层添加的行被配置编辑器拒绝写入的情况，并补充真实 Settings 测试，列入下方待办。
+
+升级到 DSH 0.4 系列前需重新评估接口并更新范围。固定历史源码引用和费用接口研究保留其原版本。
 
 ## 目录职责
 
@@ -105,6 +113,7 @@ GitHub Release 通过手动触发的独立工作流构建、验证并按固定�
 | 中 | 普通模型字段恢复默认 | 中 | 增加明确的“移除本地覆盖／恢复默认”操作，区分“留空保留原值”。先核对 Settings 对模型数组及继承值的语义，保留 revision、脱敏字段保护和 maxTokens 变化确认；删除显式模型字段与删除 modelOverrides 字段的回退来源不同。恢复后可能仍有宿主或上游输出上限，不能承诺无限输出。 |
 | 中 | 单项价格清除 | 中低到中 | 提供显式删除或恢复未知操作，保留“留空不修改”和明确零价的现有语义；区分直接单价与倍率参考，覆盖来源信息清理和重启恢复。 |
 | 中 | 外部配置变化提示 | 中 | 保留用户草稿的同时，提示当前模型或价格版本已经变化；区分无关配置与当前目标变化，继续拒绝过期写入，不自动覆盖或丢弃草稿。revision 冲突与来源陈旧度分别判断，不能互相替代。 |
+| 高 | DSH 0.3 独立供应商行支持 | 中 | 识别 `listConfigurableProviders` 中 `settingsPath` 为空、`settingsNs` 为行 id 的 llm-pi-ai 供应商行，按行 entry 读取模型、价格键与来源映射路由指纹，保持与 `providers` 字典路由的区分。核对同一路由被字典和行同时声明时的生效规则、首页／覆盖层添加的行被配置编辑器拒绝写入的情况，以及价格键是否需要区分命名空间。补充真实 Settings 测试和 Desktop 验收；0.2.x 宿主没有该形式，需保持原有行为。 |
 | 测试待办 | 宿主与适配器集成 | 中 | 在 DSH Desktop 中使用完整 llm-pi-ai 适配器检查模型导入、字段覆盖、输出上限、保存及重连，记录宿主版本。计量接入聊天前验证流透传、取消、错误与插件卸载。 |
 
 ### 第二组：独立费用估算专项

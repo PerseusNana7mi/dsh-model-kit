@@ -25,31 +25,41 @@ test('DSH peers admit the supported release line without a version exemption', (
       assert.ok(semver.satisfies(version, range), `${name} must also pass npm's default rules for ${version}`)
     }
   }
+  // 0.3.0 prereleases are admitted by npm from rc.1, the first verified one.
+  for (const version of ['0.3.0-rc.1', '0.3.0-rc.4', '0.3.0', '0.3.1', '0.3.9']) {
+    assert.equal(evaluatePluginCompatibility(manifest, {}, version), undefined, version)
+    for (const [name, range] of peers) {
+      assert.ok(semver.satisfies(version, range), `${name} must also pass npm's default rules for ${version}`)
+    }
+  }
   // DSH opts into other patch prereleases; npm requires each new base explicitly.
-  for (const version of ['0.2.2-alpha.2', '0.2.3-alpha.1']) {
+  for (const version of ['0.2.2-alpha.2', '0.2.3-alpha.1', '0.3.1-alpha.1']) {
     assert.equal(evaluatePluginCompatibility(manifest, {}, version), undefined)
     assert.equal(semver.satisfies(version, manifest.engines.dsh), false)
   }
 })
 
-test('DSH peers reject older runtimes and the next minor, including its prereleases', () => {
-  for (const version of ['0.1.9', '0.2.0-alpha.1', '0.2.0-rc.1', '0.3.0-alpha.1', '0.3.0', '1.0.0']) {
+test('DSH peers reject older runtimes, unverified 0.3.0 prereleases and the next minor', () => {
+  for (const version of ['0.1.9', '0.2.0-alpha.1', '0.2.0-rc.1', '0.4.0-alpha.1', '0.4.0', '1.0.0']) {
     const issue = evaluatePluginCompatibility(manifest, {}, version)
     assert.ok(issue, version)
     assert.equal(issue.exempted, false)
     assert.deepEqual(issue.requirements, { 'engines.dsh': manifest.engines.dsh })
     for (const [, range] of peers) assert.equal(semver.satisfies(version, range), false, version)
   }
+  // 0.3.0-alpha.1 predates the verified rc.1 baseline; both DSH and npm refuse it.
+  assert.ok(evaluatePluginCompatibility(manifest, {}, '0.3.0-alpha.1'))
+  for (const [, range] of peers) assert.equal(semver.satisfies('0.3.0-alpha.1', range), false)
 })
 
 test('engine precedence and peer fallback are explicit', () => {
-  const incompatiblePeers = { ...manifest, peerDependencies: { '@deepseek-ai/dsh-llm': '^0.3.0' } }
+  const incompatiblePeers = { ...manifest, peerDependencies: { '@deepseek-ai/dsh-llm': '^0.4.0' } }
   const result = evaluatePluginCompatibility(incompatiblePeers, {}, baseline)
   assert.equal(result, undefined)
 
-  const incompatibleEngine = { ...manifest, engines: { ...manifest.engines, dsh: '^0.3.0' } }
+  const incompatibleEngine = { ...manifest, engines: { ...manifest.engines, dsh: '^0.4.0' } }
   const rejected = evaluatePluginCompatibility(incompatibleEngine, {}, baseline)
-  assert.deepEqual(rejected.requirements, { 'engines.dsh': '^0.3.0' })
+  assert.deepEqual(rejected.requirements, { 'engines.dsh': '^0.4.0' })
 
   const { engines, ...noEngine } = incompatiblePeers
   const fallback = evaluatePluginCompatibility(noEngine, {}, baseline)
@@ -57,7 +67,7 @@ test('engine precedence and peer fallback are explicit', () => {
 })
 
 test('peer ranges keep the pinned development baseline and lockfile consistent', async () => {
-  assert.equal(baseline, '0.2.2-rc.1')
+  assert.equal(baseline, '0.3.0-rc.1')
   assert.deepEqual(lock.packages[''].peerDependencies, manifest.peerDependencies)
   assert.deepEqual(lock.packages[''].devDependencies, manifest.devDependencies)
   assert.deepEqual(lock.packages[''].dependencies, manifest.dependencies)
@@ -72,12 +82,24 @@ test('peer ranges keep the pinned development baseline and lockfile consistent',
     )
     assert.equal(installed.version, baseline, name)
   }
-  for (const [name, allowed] of [
-    ['@deepseek-ai/cordis', ['4.0.5', '4.1.0']],
-    ['@deepseek-ai/cordis-plugin-loader', ['1.0.6', '1.1.0']],
+  // Cordis and Loader accept any later minor within the current major; npm default rules apply.
+  for (const [name, allowed, rejected] of [
+    [
+      '@deepseek-ai/cordis',
+      ['4.0.4', '4.0.5', '4.1.0', '4.2.0', '4.3.0', '4.9.1'],
+      ['4.0.3', '4.2.0-alpha.4', '5.0.0'],
+    ],
+    [
+      '@deepseek-ai/cordis-plugin-loader',
+      ['1.0.5', '1.0.6', '1.1.0', '1.2.0', '1.3.0', '1.9.1'],
+      ['1.0.4', '1.2.0-alpha.4', '2.0.0'],
+    ],
   ]) {
     for (const version of allowed) {
       assert.ok(semver.satisfies(version, manifest.peerDependencies[name]), `${name}@${version}`)
+    }
+    for (const version of rejected) {
+      assert.equal(semver.satisfies(version, manifest.peerDependencies[name]), false, `${name}@${version}`)
     }
   }
 })
@@ -90,8 +112,9 @@ test('the lockfile resolves dependencies from the npm registry', () => {
 
 test('Schemastery range shares one copy with the installed host', () => {
   const range = manifest.dependencies['@deepseek-ai/schemastery']
-  for (const version of ['3.18.5', '3.18.9', '3.19.0', '3.19.4']) assert.ok(semver.satisfies(version, range), version)
-  for (const version of ['3.18.4', '3.20.0', '4.0.0']) assert.equal(semver.satisfies(version, range), false, version)
+  for (const version of ['3.18.5', '3.18.9', '3.19.0', '3.19.4', '3.20.0', '3.20.3'])
+    assert.ok(semver.satisfies(version, range), version)
+  for (const version of ['3.18.4', '3.21.0', '4.0.0']) assert.equal(semver.satisfies(version, range), false, version)
   const copies = Object.keys(lock.packages).filter((path) => path.endsWith('node_modules/@deepseek-ai/schemastery'))
   assert.deepEqual(copies, ['node_modules/@deepseek-ai/schemastery'])
   const host = lock.packages['node_modules/@deepseek-ai/dsh-settings']

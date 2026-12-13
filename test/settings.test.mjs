@@ -74,6 +74,8 @@ async function fixture(t, defaultDirectory = true, metadataConfig = {}, adapterC
     installAnchor: join(home, 'package.json'),
     home,
     cwd: home,
+    // DSH 0.3 reads overlay files from overlayPaths; 0.2.x read inline overlays.
+    overlayPaths: [],
     overlays: [],
     telemetryDisabledEnv: undefined,
   }
