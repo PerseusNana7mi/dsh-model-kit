@@ -6,8 +6,16 @@
       "en": "The plugin now loads on DSH 0.3.0-rc.1 and later 0.3.x releases while keeping DSH 0.2.x compatibility."
     },
     {
-      "zh": "DSH 0.3 新增的独立供应商行（provider row）暂不支持：这类路由的模型不会出现在模型信息助手中，也不会被修改；providers 字典中的路由不受影响。",
-      "en": "Standalone provider rows introduced in DSH 0.3 are not supported yet: their models do not appear in the Model Info Assistant and are never modified, while routes in the providers dictionary work as before."
+      "zh": "支持 DSH 0.3 新增的独立供应商行（provider row）：其中的模型会出现在模型信息助手中，可编辑参数和价格、导入模型、覆盖内置模型参数并参与批量核对，修改保存到该供应商行自己的配置中。",
+      "en": "Added support for the standalone provider rows introduced in DSH 0.3: their models appear in the Model Info Assistant and support parameter and price editing, model import, built-in model overrides and batch review, with changes saved to the provider row’s own configuration."
+    },
+    {
+      "zh": "批量保存涉及多个供应商行时，按配置位置分别写入；部分失败后重试只处理未完成的部分，已保存的不会重复写入。",
+      "en": "When a batch save spans several provider rows, each configuration location is written separately; after a partial failure, a retry only processes the unfinished parts and never rewrites what was already saved."
+    },
+    {
+      "zh": "模型列表读取失败时直接显示具体错误原因，不再只能通过悬停提示查看。",
+      "en": "When the model list fails to load, the specific error is now shown directly instead of only in a hover tooltip."
     }
   ]
 }

@@ -416,7 +416,9 @@ export function Panel({ call, subscribeChanges }: PanelProps) {
               : '此供应商尚未添加模型，可在 DSH 模型页添加，或使用下方“从上游导入模型”。'}
           </p>
         )}
-        {listState === 'error' && <p>模型列表读取失败，无法判断已有模型；无需重新添加模型。</p>}
+        {listState === 'error' && (
+          <p role="alert">模型列表读取失败{error ? `：${error}` : ''}。无法判断已有模型，无需重新添加模型。</p>
+        )}
         {listState === 'ready' && !providerNames.size && <p>尚未添加供应商。请先在 DSH 模型页添加，列表会自动更新。</p>}
       </fieldset>
       <div className="dmm-editor-scroll">

@@ -5,6 +5,15 @@ import { lookup, preview, type ModelFields } from '../core/catalog.js'
 import { object, type SettingsPort } from './settings.js'
 import { catalogCandidates, differences, fieldKeys, type FieldKey } from '../core/diff.js'
 import { MAX_DISCOVERED_MODELS, MAX_MODEL_NAME_LENGTH } from '../core/limits.js'
+import {
+  adapterRoutes,
+  noRows,
+  profileAt,
+  redactedWithin,
+  section as sectionOf,
+  type RouteLocation,
+  type RowCheck,
+} from './routes.js'
 
 type LlmPort = Pick<Llm, 'listConfigurableProviders' | 'discoverModels'>
 type Selection = { id: string; catalogProvider?: string | undefined }
@@ -17,6 +26,8 @@ type Candidate = {
 }
 type Session = {
   provider: string
+  /** Namespace that held the route at discovery; a route that moves invalidates the preview. */
+  ns: string
   revision: number
   expires: number
   rows: Candidate[]
@@ -37,46 +48,49 @@ export class ModelImporter {
     private ns: string,
     private catalog: () => Promise<unknown>,
     private signal: () => AbortSignal,
+    private isRow: RowCheck = noRows,
   ) {}
 
+  /** Configured routes from the adapter dictionary and, on DSH 0.3, its provider rows. */
+  private located() {
+    const sections = this.settings().describe({ redactSecrets: true })
+    return adapterRoutes(this.llm(), this.ns, this.isRow).flatMap((location) => {
+      const section = sectionOf(sections, location.ns)
+      const profile = profileAt(section, location)
+      return section && profile ? [{ location, section, profile }] : []
+    })
+  }
+
   routes() {
-    const section = this.settings()
-      .describe({ redactSecrets: true })
-      .find((row) => row.ns === this.ns)
-    if (!section) return []
-    const providers = object(object(section.value).providers ?? {})
-    return this.llm()
-      .listConfigurableProviders()
-      .filter(
-        (row) =>
-          row.settingsNs === this.ns &&
-          row.settingsPath.length === 2 &&
-          row.settingsPath[0] === 'providers' &&
-          row.settingsPath[1] === row.provider &&
-          Object.hasOwn(providers, row.provider),
-      )
-      .map((row) => ({
-        provider: row.provider,
-        name: row.displayName,
-        protectedPreset: row.declared !== true,
-        inherited:
-          row.declared === false &&
-          (!Array.isArray(object(providers[row.provider]).models) ||
-            (object(providers[row.provider]).models as unknown[]).length === 0),
-      }))
+    return this.located().map(({ location, profile }) => ({
+      provider: location.provider,
+      name: location.displayName,
+      protectedPreset: location.declared !== true,
+      inherited:
+        location.declared === false && (!Array.isArray(profile.models) || (profile.models as unknown[]).length === 0),
+    }))
   }
 
   private snapshot(provider: string) {
-    const route = this.routes().find((row) => row.provider === provider)
-    if (!route) throw new Error('请先在 DSH 中配置此供应商')
-    const section = this.settings()
-      .describe({ redactSecrets: true })
-      .find((row) => row.ns === this.ns)!
-    const profile = object(object(object(section.value).providers)[provider])
+    const found = this.located().find((row) => row.location.provider === provider)
+    if (!found) throw new Error('请先在 DSH 中配置此供应商')
+    const { location, section, profile } = found
+    const protectedPreset = location.declared !== true
     if (profile.models !== undefined && !Array.isArray(profile.models)) throw new Error('Invalid model list')
-    if ((!Array.isArray(profile.models) || profile.models.length === 0) && route.protectedPreset)
+    if ((!Array.isArray(profile.models) || profile.models.length === 0) && protectedPreset)
       throw new Error('继承内置目录请使用单模型覆盖入口，避免替换整个目录')
-    return { section, profile, models: (profile.models ?? []) as unknown[], protectedPreset: route.protectedPreset }
+    return {
+      location,
+      section,
+      profile,
+      models: (profile.models ?? []) as unknown[],
+      protectedPreset,
+      path: [...location.base, 'models'],
+    }
+  }
+  private static discoveryNamespace(location: RouteLocation, adapterNs: string) {
+    // Discovery is registered once per adapter; its stored profile resolves provider rows as well.
+    return location.kind === 'row' ? adapterNs : location.ns
   }
 
   async discover(provider: string) {
@@ -89,7 +103,11 @@ export class ModelImporter {
     // Stored secrets/headers are resolved by the official adapter, not by this plugin.
     let discovered
     try {
-      discovered = await this.llm().discoverModels(this.ns, request, this.signal())
+      discovered = await this.llm().discoverModels(
+        ModelImporter.discoveryNamespace(current.location, this.ns),
+        request,
+        this.signal(),
+      )
     } catch {
       throw new Error('获取模型失败，请检查 DSH 中的协议、地址及凭据；该协议也可能不支持模型发现')
     }
@@ -142,6 +160,7 @@ export class ModelImporter {
     while (this.sessions.size >= 20) this.sessions.delete(this.sessions.keys().next().value!)
     this.sessions.set(ticket, {
       provider,
+      ns: current.section.ns,
       revision: current.section.revision,
       expires: Date.now() + 15 * 60_000,
       rows,
@@ -154,7 +173,8 @@ export class ModelImporter {
     const session = this.sessions.get(ticket)
     if (!session || session.expires < Date.now()) throw new Error('导入预览已过期，请重新获取模型')
     const current = this.snapshot(session.provider)
-    if (current.section.revision !== session.revision) throw new Error('配置已变化，请重新获取模型并预览')
+    if (current.section.ns !== session.ns || current.section.revision !== session.revision)
+      throw new Error('配置已变化，请重新获取模型并预览')
     return { session, current }
   }
 
@@ -237,13 +257,12 @@ export class ModelImporter {
     if (current.protectedPreset && !allowPresetOverride) throw new Error('请明确允许修改内置预设')
     if (final.some((row) => row.maxTokens !== undefined) && !acceptDefaultOutputCap)
       throw new Error('请确认最大输出也会设置默认请求输出上限')
-    const path = ['providers', session.provider, 'models']
-    if (current.section.secrets?.some((secret) => path.every((part, index) => secret.path[index] === part)))
-      throw new Error('Model list contains redacted fields')
+    const path = current.path
+    if (redactedWithin(current.section, path)) throw new Error('Model list contains redacted fields')
     const ids = new Set(current.models.map((row) => object(row).id))
     if (session.plan.some((row) => ids.has(row.id))) throw new Error('模型已存在，请重新预览')
     await this.settings().mutate(
-      this.ns,
+      current.section.ns,
       [{ op: 'set', path, value: [...structuredClone(current.models), ...final] }],
       session.revision,
     )

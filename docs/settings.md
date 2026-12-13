@@ -4,11 +4,11 @@
 
 开发测试基线为 DSH `0.3.0-rc.1`，同时保留 0.2.x 兼容。官方 Settings 从 Loader 的 Config schema 提取 `.volatile()` 字段，通过配置编辑器写入当前 profile 的 `cordis.patch.yml`。旧 `settings.yaml` 属于宿主的迁移输入，本插件不操作它。
 
-- 模型配置：默认命名空间 `llm-pi-ai`，通过普通配置 `modelNamespace` 可指定该适配器另一实例的 entry id。
+- 模型配置：默认命名空间 `llm-pi-ai`，通过普通配置 `modelNamespace` 可指定该适配器另一实例的 entry id。DSH 0.3 的 llm-pi-ai 供应商行（`@deepseek-ai/dsh-llm-pi-ai/provider`）各自是一个命名空间，整个 section 就是该路由的配置；插件按宿主目录报告的位置读写，并经 Loader 确认该 entry 运行供应商行插件。
 - 价格配置：本插件实际 Loader entry id（默认 `model-metadata`）下的 `prices` 可变字段。
 - 参考映射：同一插件 entry 下的 `sourceMappings` 可变字段，独立于价格与倍率快照。
 
-- 每条价格以 `[模型命名空间, provider, modelId]` 的 JSON 字符串为键，避免点号和斜杠产生歧义。
+- 每条价格以 `[模型命名空间, provider, modelId]` 的 JSON 字符串为键，避免点号和斜杠产生歧义。其中模型命名空间始终是 `modelNamespace`（适配器），供应商行的路由不使用行 id，因此路由在字典与行之间移动时已存价格仍然对应。
 - 读取通过 `describe({ redactSecrets: true })`，写入通过 `mutate(ns, ops, expectedRevision)`。
 
 来源：[Settings 官方说明](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.0-rc.2/packages/settings/settings/README.md)、[Settings 实现](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.0-rc.2/packages/settings/settings/src/index.ts)。
@@ -66,7 +66,7 @@
 
 ## 保存规则
 
-- `saveModel` 处理显式 models 数组，要求模型 ID 唯一；继承内置目录由 `overrides.read/write` 按字段处理，不替换完整目录。
+- `saveModel` 处理显式 models 数组，要求模型 ID 唯一，并写入路由所在的命名空间（适配器字典或供应商行）；继承内置目录由 `overrides.read/write` 按字段处理，不替换完整目录。
 - 使用完整 revision 防止旧预览覆盖新配置，发生冲突要求重读，不自动重试覆盖。
 - 模型写入替换单个供应商的 models 数组，保留其他模型和未编辑字段；不重建整个供应商配置。如果模型数组内有脱敏字段，拒绝替换。
 - 价格保存 USD 或 CNY / 百万 tokens，分别记录数值、manual/catalog 来源、更新时间。目录来源附 URL、来源 provider、model、获取时间。
@@ -110,11 +110,11 @@
 
 `action: 'batchCommit'`（宿主 `batchCommit(request)`）接收 `ticket`、`confirmed: true`、`mode: 'fill' | 'update'`、1～100 个不重复的 `selections` 和两项确认 `acceptDefaultOutputCap`／`allowPresetOverride`。每项选择只能包含预览内的 `provider`、`id`、`fields`（模型字段名）、`prices`（四项直接单价字段名）及 `updateReference`（是否更新整份倍率参考）；不接收任意路径、字段值、币种、倍率或报价来源。补全模式拒绝选择非补全建议；更新模式也只能选择本计划已有建议。
 
-保存计划有效期 15 分钟，宿主最多保留 20 份；容量不足淘汰最旧的非繁忙计划，过期、重启或插件重载后不可提交。同一票据禁止并发保存。提交先完整检查目标、重复项、字段白名单、新写入限制、两份原始 revision、脱敏数组、预设授权和输出上限确认，然后参数／价格各最多一次 `mutate`，不承诺跨命名空间事务。每个供应商只替换其一次合并后的 models 数组，保留其他模型、compat 和未编辑字段；每条直接单价仅修改选中项目并写入宿主保管的 catalog 来源。
+保存计划有效期 15 分钟，宿主最多保留 20 份；容量不足淘汰最旧的非繁忙计划，过期、重启或插件重载后不可提交。同一票据禁止并发保存。提交先完整检查目标、重复项、字段白名单、新写入限制、两份原始 revision、脱敏数组、预设授权和输出上限确认，然后每个模型命名空间各最多一次 `mutate`（先适配器字典，再按 id 排序的供应商行），价格最多一次，不承诺跨命名空间事务。每个供应商只替换其一次合并后的 models 数组，保留其他模型、compat 和未编辑字段；每条直接单价仅修改选中项目并写入宿主保管的 catalog 来源。
 
 倍率模型只接受更新模式下的 `updateReference: true`，不能同时选择 `prices`；新快照必须包含旧快照所有已知字段，整份替换后仍保留倍率和备用手动价。零倍率不阻止显式更新基价；缺项不会通过合并旧字段而伪装成新来源。历史共识参考仍需单模型核对。
 
-返回 `batchSaved`：`models`／`prices` 各为 `saved`、`skipped`、`pending` 或 `failed`，同时给出 `complete`、`retryable` 和说明。参数写入失败时不开始价格写入。参数成功后核对写入结果与预期快照，再保存价格，继续使用原价格 revision；不以模型写入返回的新状态替换它。部分失败后，模式与选择组合锁定；只有原计划仍有效、未完成命名空间的 revision 未变化，以及已写参数状态可确认时才允许按原报价重试。成功结果在有效期内保留，同一选择重复提交返回原回执。外部修改或结果不确定时拒绝自动重试，要求重新预览；宿主适配器 schema 和钩子的最终校验仍在真实写入时执行。
+返回 `batchSaved`：`models`／`prices` 各为 `saved`、`skipped`、`pending` 或 `failed`，同时给出 `complete`、`retryable` 和说明。参数写入失败时不开始价格写入。参数成功后核对写入结果与预期快照，再保存价格，继续使用原价格 revision；不以模型写入返回的新状态替换它。部分失败后，模式与选择组合锁定；只有原计划仍有效、未完成命名空间的 revision 未变化，以及已写参数状态可确认时才允许按原报价重试。涉及多个模型命名空间时，已成功写入的命名空间在重试中不再写入，只重试失败及其后的命名空间；部分完成时说明会注明部分供应商的参数已保存。成功结果在有效期内保留，同一选择重复提交返回原回执。外部修改或结果不确定时拒绝自动重试，要求重新预览；宿主适配器 schema 和钩子的最终校验仍在真实写入时执行。
 
 ### 现有操作
 

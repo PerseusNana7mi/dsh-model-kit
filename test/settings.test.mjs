@@ -8,13 +8,14 @@ import ConfigEditor from '@deepseek-ai/dsh-config-editor'
 import Settings from '@deepseek-ai/dsh-settings'
 import Typert from '@deepseek-ai/dsh-typert-registry'
 import { Config as PiAiConfig } from '@deepseek-ai/dsh-llm-pi-ai'
+import { Config as ProviderRowConfig } from '@deepseek-ai/dsh-llm-pi-ai/provider'
 import Plugin from '../lib/index.js'
 import { PACKAGE_NAME } from '../lib/package-identity.js'
 
 // An isolated profile uses the real boot, Loader, Settings and disk editor.
 // Most cases use a narrow schema fixture. The explicit PiAiConfig case below
 // exercises the official full schema, not adapter hooks or model requests.
-async function fixture(t, defaultDirectory = true, metadataConfig = {}, adapterConfig) {
+async function fixture(t, defaultDirectory = true, metadataConfig = {}, adapterConfig, rows = []) {
   const scratch = resolve('work')
   await mkdir(scratch, { recursive: true })
   const home = await mkdtemp(join(scratch, 'settings-'))
@@ -36,6 +37,8 @@ async function fixture(t, defaultDirectory = true, metadataConfig = {}, adapterC
           { id: 'settings', name: 'cordis:test-settings' },
           { id: 'config-editor', name: 'cordis:test-editor' },
           { id: 'model-metadata', name: 'cordis:test-metadata', config: metadataConfig },
+          // DSH 0.3 provider rows: each row's whole section is one route's profile.
+          ...rows.map(({ id, config }) => ({ id, name: 'cordis:test-provider-row', config })),
           {
             id: 'llm-pi-ai',
             name: 'cordis:test-models',
@@ -140,6 +143,8 @@ async function fixture(t, defaultDirectory = true, metadataConfig = {}, adapterC
         'test-metadata': Plugin,
         [PACKAGE_NAME]: Plugin,
         'test-models': Models,
+        // The official row name and schema; apply is inert because these tests fake the adapter's route registry.
+        'test-provider-row': { name: 'llm-pi-ai-provider', Config: ProviderRowConfig, apply() {} },
       })
     })
     if (defaultDirectory)
@@ -1526,4 +1531,329 @@ test('legacy oversized values remain readable and can be corrected through real 
   })
   assert.equal(corrected.model.name, 'Corrected')
   assert.equal(corrected.prices.effective.input, 3)
+})
+
+// DSH 0.3 llm-pi-ai provider rows: the host directory addresses a row's route by
+// the row's own entry id with an empty settingsPath. Rows use the official row schema.
+const providerRows = [
+  {
+    id: 'row-gateway',
+    config: {
+      provider: 'row-gw',
+      api: 'openai-completions',
+      baseURL: 'https://row.example.test/v1',
+      apiKeyEnv: 'ROW_SECRET_REF',
+      headers: { 'X-Row': 'row-secret' },
+      models: [
+        { id: 'r1', name: 'Row one', compat: { supportsDeveloperRole: false } },
+        { id: 'r2', name: 'Row two' },
+      ],
+    },
+  },
+  {
+    id: 'row-builtin',
+    config: { provider: 'row-cat', modelOverrides: { catalog: { contextWindow: 32 } } },
+  },
+]
+const rowDirectory = (overrides = {}) => [
+  {
+    provider,
+    displayName: 'Gateway',
+    settingsNs: 'llm-pi-ai',
+    settingsPath: ['providers', provider],
+    declared: true,
+  },
+  { provider: 'row-gw', displayName: 'Row gateway', settingsNs: 'row-gateway', settingsPath: [], declared: true },
+  { provider: 'row-cat', displayName: 'Row catalog', settingsNs: 'row-builtin', settingsPath: [], declared: false },
+  ...(overrides.extra ?? []),
+]
+function provideRowDirectory(ctx, discoverModels = async () => []) {
+  ctx.provide('llm', { listConfigurableProviders: () => rowDirectory(), discoverModels })
+}
+
+test('provider rows are listed, edited, priced and remembered in their own namespace through real Settings', async (t) => {
+  const { ctx, start, profile } = await fixture(t, false, {}, PiAiConfig, providerRows)
+  provideRowDirectory(ctx)
+  const service = ctx.modelMetadata
+  const rowSection = () => ctx.settings.describe({ redactSecrets: true }).find((row) => row.ns === 'row-gateway')
+  const adapterRevision = () =>
+    ctx.settings.describe({ redactSecrets: true }).find((row) => row.ns === 'llm-pi-ai').revision
+
+  assert.deepEqual(
+    service.listModels().filter((row) => row.provider === 'row-gw'),
+    [
+      { provider: 'row-gw', id: 'r1', name: 'Row one' },
+      { provider: 'row-gw', id: 'r2', name: 'Row two' },
+    ],
+  )
+  const routes = (await ctx.modelMetadataUi.execute({ action: 'routes' })).routes
+  assert.deepEqual(
+    routes.filter((row) => row.provider.startsWith('row-')),
+    [
+      { provider: 'row-gw', name: 'Row gateway', protectedPreset: false, inherited: false },
+      { provider: 'row-cat', name: 'Row catalog', protectedPreset: true, inherited: true },
+    ],
+  )
+
+  const before = service.readModel('row-gw', 'r1')
+  const originalRow = structuredClone(rowSection().value)
+  assert.equal(before.revision, rowSection().revision)
+  assert.equal(before.protectedPreset, false)
+  // Plugin replies never carry the row's redacted header values.
+  const reply = await ctx.modelMetadataUi.execute({ action: 'read', provider: 'row-gw', id: 'r1' })
+  assert.equal(JSON.stringify(reply).includes('row-secret'), false)
+  const dictBefore = adapterRevision()
+  await service.saveModel('row-gw', 'r1', { contextWindow: 200000, maxTokens: 16000 }, before.revision, true)
+  // The row namespace changed; the adapter dictionary did not.
+  assert.equal(adapterRevision(), dictBefore)
+  assert.equal(rowSection().value.models[0].contextWindow, 200000)
+  assert.deepEqual(rowSection().value.models[0].compat, originalRow.models[0].compat)
+  assert.deepEqual(rowSection().value.models[1], originalRow.models[1])
+  await assert.rejects(service.saveModel('row-gw', 'r1', { name: 'Stale' }, before.revision), /changed/)
+
+  // Prices and mappings stay in the plugin entry, keyed by the adapter namespace and route.
+  const priceKey = JSON.stringify(['llm-pi-ai', 'row-gw', 'r1'])
+  await service.savePrices('row-gw', 'r1', { input: 0, output: 3 }, service.readPrices('row-gw', 'r1').revision)
+  const pluginValue = () =>
+    ctx.settings.describe({ redactSecrets: true }).find((row) => row.ns === 'model-metadata').value
+  assert.equal(pluginValue().prices[priceKey].rates.input.value, 0)
+
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async () =>
+      new Response(
+        JSON.stringify({
+          vendor: { models: { r1: { name: 'Vendor', limit: { context: 1 }, cost: { input: 1, output: 2 } } } },
+        }),
+      ),
+  )
+  const quote = await service.quotePrices('vendor', 'r1', 'USD', 'models.dev', 'r1', 'row-gw')
+  const mapping = service.sourceMappings.read('row-gw', 'r1')
+  const saved = await service.rememberSource({
+    action: 'mappingSave',
+    provider: 'row-gw',
+    id: 'r1',
+    pricingSource: 'models.dev',
+    currency: 'USD',
+    quoteTicket: quote.ticket,
+    revision: mapping.revision,
+    modelRevision: mapping.modelRevision,
+    confirmed: true,
+  })
+  assert.equal(saved.modelRevision, rowSection().revision)
+  assert.equal(saved.entries[0].status, 'ready')
+  // A route change inside the row invalidates the remembered source.
+  await ctx.settings.mutate(
+    'row-gateway',
+    [{ op: 'set', path: ['baseURL'], value: 'https://moved.test/v1' }],
+    rowSection().revision,
+  )
+  assert.equal(service.sourceMappings.read('row-gw', 'r1').entries[0].status, 'route-changed')
+
+  await ctx.fiber.dispose()
+  const restarted = await start()
+  provideRowDirectory(restarted)
+  assert.equal(restarted.modelMetadata.readModel('row-gw', 'r1').model.contextWindow, 200000)
+  assert.equal(restarted.modelMetadata.readPrices('row-gw', 'r1').effective.output, 3)
+  // Row headers survive the model array replacement unchanged.
+  const file = await readFile(profile.patchPath, 'utf8')
+  assert.match(file, /X-Row: row-secret/)
+  assert.equal(
+    restarted.settings.describe({ redactSecrets: true }).find((row) => row.ns === 'row-gateway').value.apiKeyEnv,
+    'ROW_SECRET_REF',
+  )
+})
+
+test('provider rows support import and builtin overrides through the adapter discovery namespace', async (t) => {
+  const { ctx, start } = await fixture(t, false, {}, PiAiConfig, providerRows)
+  const namespaces = []
+  provideRowDirectory(ctx, async (ns, request) => {
+    namespaces.push([ns, request.provider])
+    if (request.provider === 'row-cat') return [{ id: 'catalog', name: 'Catalog', contextWindow: 64000 }]
+    return [{ id: 'r1' }, { id: 'imported' }]
+  })
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({})))
+  const discovery = (await ctx.modelMetadataUi.execute({ action: 'discover', provider: 'row-gw' })).discovery
+  assert.deepEqual(
+    discovery.rows.map((row) => [row.model.id, row.existing]),
+    [
+      ['r1', true],
+      ['imported', false],
+    ],
+  )
+  const plan = (
+    await ctx.modelMetadataUi.execute({
+      action: 'importPreview',
+      ticket: discovery.ticket,
+      selections: [{ id: 'imported' }],
+    })
+  ).importPlan
+  await ctx.modelMetadataUi.execute({
+    action: 'importCommit',
+    ticket: plan.ticket,
+    acceptDefaultOutputCap: false,
+    allowPresetOverride: false,
+  })
+  const row = ctx.settings.describe({ redactSecrets: true }).find((row) => row.ns === 'row-gateway').value
+  assert.deepEqual(
+    row.models.map((model) => model.id),
+    ['r1', 'r2', 'imported'],
+  )
+  assert.equal(
+    ctx.settings.describe({ redactSecrets: true }).find((row) => row.ns === 'llm-pi-ai').value.providers['row-gw'],
+    undefined,
+  )
+
+  let builtin = await ctx.modelMetadata.overrides.read('row-cat', 'catalog')
+  assert.equal(builtin.model.contextWindow, 32)
+  assert.equal(builtin.ns, undefined)
+  builtin = await ctx.modelMetadata.overrides.write(
+    'row-cat',
+    'catalog',
+    { name: 'Row override' },
+    [],
+    builtin.revision,
+    true,
+    false,
+  )
+  await ctx.modelMetadata.overrides.write('row-cat', 'catalog', {}, ['contextWindow'], builtin.revision, true, false)
+  // Discovery is registered once per adapter, so rows are discovered through its namespace.
+  assert.ok(namespaces.every(([ns]) => ns === 'llm-pi-ai'))
+
+  await ctx.fiber.dispose()
+  const restarted = await start()
+  const restored = restarted.settings.describe({ redactSecrets: true }).find((row) => row.ns === 'row-builtin').value
+  assert.equal(restored.modelOverrides.catalog.name, 'Row override')
+  // Resetting reveals the row's bundle value, as for dictionary routes.
+  assert.equal(restored.modelOverrides.catalog.contextWindow, 32)
+  assert.equal(restored.models?.length ?? 0, 0)
+})
+
+test('batch save writes once per model namespace and retries only the namespace that failed', async (t) => {
+  const { ctx, start } = await fixture(t, false, {}, PiAiConfig, providerRows)
+  provideRowDirectory(ctx)
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async () =>
+      new Response(
+        JSON.stringify({
+          vendor: {
+            models: {
+              m: { limit: { context: 111000 } },
+              r1: { limit: { context: 222000 } },
+              r2: { limit: { context: 333000 } },
+            },
+          },
+        }),
+      ),
+  )
+  const review = (
+    await ctx.modelMetadataUi.execute({
+      action: 'batchReview',
+      targets: [
+        { provider, id: 'm' },
+        { provider: 'row-gw', id: 'r1' },
+        { provider: 'row-gw', id: 'r2' },
+      ],
+    })
+  ).batchReview
+  assert.equal(review.modelRevisions, undefined)
+  const request = {
+    action: 'batchCommit',
+    confirmed: true,
+    ticket: review.ticket,
+    mode: 'update',
+    selections: ['m', 'r1', 'r2'].map((id) => ({
+      provider: id === 'm' ? provider : 'row-gw',
+      id,
+      fields: ['contextWindow'],
+      prices: [],
+      updateReference: false,
+    })),
+    acceptDefaultOutputCap: false,
+    allowPresetOverride: false,
+  }
+  const writes = []
+  const mutate = ctx.settings.mutate.bind(ctx.settings)
+  let failRow = true
+  t.mock.method(ctx.settings, 'mutate', async (ns, ops, expected) => {
+    writes.push(ns)
+    if (ns === 'row-gateway' && failRow) {
+      failRow = false
+      throw new Error('row write failed')
+    }
+    return mutate(ns, ops, expected)
+  })
+  const failed = (await ctx.modelMetadataUi.execute(request)).batchSaved
+  assert.deepEqual(writes, ['llm-pi-ai', 'row-gateway'])
+  assert.equal(failed.models, 'failed')
+  assert.equal(failed.retryable, true)
+  assert.match(failed.message, /部分供应商的模型参数已保存/)
+  const retried = (await ctx.modelMetadataUi.execute(request)).batchSaved
+  // The dictionary is not written twice; only the failed row namespace is retried.
+  assert.deepEqual(writes, ['llm-pi-ai', 'row-gateway', 'row-gateway'])
+  assert.equal(retried.complete, true)
+  assert.equal(retried.models, 'saved')
+
+  await ctx.fiber.dispose()
+  const restarted = await start()
+  provideRowDirectory(restarted)
+  assert.equal(restarted.modelMetadata.readModel(provider, 'm').model.contextWindow, 111000)
+  assert.equal(restarted.modelMetadata.readModel('row-gw', 'r1').model.contextWindow, 222000)
+  assert.equal(restarted.modelMetadata.readModel('row-gw', 'r2').model.contextWindow, 333000)
+})
+
+test('batch save refuses a row changed outside the plan without adopting its new revision', async (t) => {
+  const { ctx } = await fixture(t, false, {}, PiAiConfig, providerRows)
+  provideRowDirectory(ctx)
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async () => new Response(JSON.stringify({ vendor: { models: { r1: { limit: { context: 222000 } } } } })),
+  )
+  const review = (
+    await ctx.modelMetadataUi.execute({ action: 'batchReview', targets: [{ provider: 'row-gw', id: 'r1' }] })
+  ).batchReview
+  const row = ctx.settings.describe({ redactSecrets: true }).find((row) => row.ns === 'row-gateway')
+  await ctx.settings.mutate('row-gateway', [{ op: 'set', path: ['displayName'], value: 'External edit' }], row.revision)
+  await assert.rejects(
+    ctx.modelMetadataUi.execute({
+      action: 'batchCommit',
+      confirmed: true,
+      ticket: review.ticket,
+      mode: 'update',
+      selections: [{ provider: 'row-gw', id: 'r1', fields: ['contextWindow'], prices: [], updateReference: false }],
+      acceptDefaultOutputCap: false,
+      allowPresetOverride: false,
+    }),
+    /配置已变化/,
+  )
+  assert.equal(ctx.modelMetadata.readModel('row-gw', 'r1').model.contextWindow, undefined)
+})
+
+test('a directory entry that is not an llm-pi-ai provider row is never edited', async (t) => {
+  // The plugin's own entry has volatile fields and an empty path shape, but is not a provider row.
+  const { ctx } = await fixture(t, false, {}, PiAiConfig, providerRows)
+  ctx.provide('llm', {
+    listConfigurableProviders: () =>
+      rowDirectory({
+        extra: [
+          { provider: 'spoof', displayName: 'Spoof', settingsNs: 'model-metadata', settingsPath: [], declared: true },
+        ],
+      }),
+    discoverModels: async () => [],
+  })
+  const routes = (await ctx.modelMetadataUi.execute({ action: 'routes' })).routes
+  assert.equal(
+    routes.some((row) => row.provider === 'spoof'),
+    false,
+  )
+  assert.equal(
+    ctx.modelMetadata.listModels().some((row) => row.provider === 'spoof'),
+    false,
+  )
+  // Unverified routes fall back to the dictionary, where no such provider is configured.
+  assert.throws(() => ctx.modelMetadata.readModel('spoof', 'x'), /explicit models list|Expected configuration object/)
 })

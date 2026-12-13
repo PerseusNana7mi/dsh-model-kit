@@ -2,6 +2,7 @@ import type { SettingsForms, SettingsDescriptor, SettingsPathOp } from '@deepsee
 import type { ModelFields, Prices } from '../core/catalog.js'
 import { editableFields } from '../wire.js'
 import { MAX_PRICE } from '../core/limits.js'
+import type { RouteLocation } from './routes.js'
 export type SettingsPort = Pick<SettingsForms, 'describe' | 'mutate' | 'writable'>
 export const PRICE_KEYS = ['input', 'output', 'cacheRead', 'cacheWrite'] as const
 const MODEL_KEYS = ['name', 'contextWindow', 'maxTokens', 'input', 'reasoningEfforts'] as const
@@ -71,12 +72,20 @@ function assertRevision(row: SettingsDescriptor, expected: number) {
     })
   }
 }
+/** A namespace string is the 0.2.x dictionary layout; a location also addresses DSH 0.3 provider rows. */
+export function locate(target: string | RouteLocation, provider: string) {
+  return typeof target === 'string' ? { ns: target, base: ['providers', provider] as readonly string[] } : target
+}
+function profileOf(section: SettingsDescriptor, base: readonly string[]) {
+  return base.reduce<unknown>((node, key) => own(node ?? {}, key), section.value)
+}
 /** Only explicit model lists are edited; inherited catalogs are never replaced with a partial list. */
-export function readModel(settings: SettingsPort, ns: string, provider: string, id: string) {
+export function readModel(settings: SettingsPort, target: string | RouteLocation, provider: string, id: string) {
   identifier(provider)
   identifier(id)
+  const { ns, base } = locate(target, provider)
   const section = descriptor(settings, ns)
-  const route = own(own(section.value, 'providers'), provider)
+  const route = profileOf(section, base)
   const models = own(route, 'models')
   if (!Array.isArray(models))
     throw new Error('Provider has no explicit models list; catalog-only models are not editable yet')
@@ -89,15 +98,15 @@ export function readModel(settings: SettingsPort, ns: string, provider: string, 
     if (key === 'input' && Array.isArray(row[key]) && row[key].length === 0) continue
     if (row[key] !== undefined) Object.assign(model, { [key]: structuredClone(row[key]) })
   }
-  return { model, revision: section.revision, index, models, section }
+  return { model, revision: section.revision, index, models, section, ns, path: [...base, 'models'] }
 }
-export function modelSnapshot(settings: SettingsPort, ns: string, provider: string, id: string) {
-  const { model, revision } = readModel(settings, ns, provider, id)
-  return { model, revision }
+export function modelSnapshot(settings: SettingsPort, target: string | RouteLocation, provider: string, id: string) {
+  const { model, revision, ns } = readModel(settings, target, provider, id)
+  return { model, revision, routeNs: ns }
 }
 export async function saveModel(
   settings: SettingsPort,
-  ns: string,
+  target: string | RouteLocation,
   provider: string,
   id: string,
   patch: ModelPatch,
@@ -113,22 +122,22 @@ export async function saveModel(
       throw new Error(`Unsupported model edit: ${key}`)
     }
   }
-  const current = readModel(settings, ns, provider, id)
+  const current = readModel(settings, target, provider, id)
   assertRevision(current.section, expectedRevision)
   if ('maxTokens' in input && input.maxTokens !== current.model.maxTokens && !acceptDefaultOutputCap) {
     throw new Error('Changing maxTokens requires acceptDefaultOutputCap: true')
   }
-  if (!Object.keys(input).length) return modelSnapshot(settings, ns, provider, id)
+  if (!Object.keys(input).length) return modelSnapshot(settings, target, provider, id)
   // Replacing this one array preserves unedited rows and compat fields. Never reconstruct a redacted array.
-  const root = ['providers', provider, 'models']
+  const root = current.path
   if (current.section.secrets?.some((secret) => root.every((part, i) => secret.path[i] === part))) {
     throw new Error('Model list contains redacted fields; refusing array replacement')
   }
   const models = structuredClone(current.models)
   models[current.index] = { ...object(models[current.index]), ...structuredClone(input) }
   // The official adapter schema and internal/config hook validate values before the host persists them.
-  await settings.mutate(ns, [{ op: 'set', path: root, value: models }], expectedRevision)
-  return modelSnapshot(settings, ns, provider, id)
+  await settings.mutate(current.ns, [{ op: 'set', path: root, value: models }], expectedRevision)
+  return modelSnapshot(settings, target, provider, id)
 }
 /** JSON tuple avoids collisions between route/model identifiers containing dots or slashes. */
 export function priceKey(modelNamespace: string, provider: string, id: string) {

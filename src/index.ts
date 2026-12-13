@@ -34,6 +34,15 @@ import { pricesSchema, sourceMappingsSchema } from './pricing-schema.js'
 import { SourceMappings } from './integration/source-mappings.js'
 import type { MappingSource, SourceMapping } from './source-mapping.js'
 import MetadataController from './controller.js'
+import {
+  adapterRoutes,
+  loaderRowCheck,
+  profileAt,
+  routeResolver,
+  section as sectionOf,
+  type RouteResolver,
+  type RowCheck,
+} from './integration/routes.js'
 export interface Config {
   catalogUrl: string
   timeoutMs: number
@@ -81,23 +90,30 @@ export default class ModelMetadataService extends Service {
   readonly overrides: ModelOverrides
   private readonly batchEditor: BatchEditor
   readonly sourceMappings: SourceMappings
+  /** Dictionary routes and DSH 0.3 provider rows, as the host directory reports them. */
+  readonly routes: RouteResolver
+  private readonly isRow: RowCheck
   constructor(
     private readonly owner: Context,
     private readonly config: Config,
   ) {
     const ctx = owner
     super(ctx, 'modelMetadata')
+    this.isRow = loaderRowCheck(() => this.owner.get('loader'))
+    this.routes = routeResolver(() => this.owner.get('llm'), config.modelNamespace, this.isRow)
     this.sourceMappings = new SourceMappings(
       () => this.settings(),
       config.modelNamespace,
       () => this.priceNamespace(),
       () => config.catalogUrl,
+      this.routes,
     )
     this.batchEditor = new BatchEditor(
       () => this.settings(),
       config.modelNamespace,
       () => this.priceNamespace(),
       () => this.declaredProviders(),
+      this.routes,
     )
     this.overrides = new ModelOverrides(
       () => this.settings(),
@@ -108,6 +124,7 @@ export default class ModelMetadataService extends Service {
       },
       config.modelNamespace,
       () => AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(config.timeoutMs)]),
+      this.isRow,
     )
     this.importer = new ModelImporter(
       () => this.settings(),
@@ -122,6 +139,7 @@ export default class ModelMetadataService extends Service {
         return this.catalog
       },
       () => AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(config.timeoutMs)]),
+      this.isRow,
     )
     const url = new URL(config.catalogUrl)
     if (url.protocol !== 'https:' || url.username || url.password) {
@@ -141,37 +159,35 @@ export default class ModelMetadataService extends Service {
     return id
   }
   readModel(provider: string, id: string) {
-    const snapshot = modelSnapshot(this.settings(), this.config.modelNamespace, provider, id)
-    const directory = this.owner
-      .get('llm')
-      ?.listConfigurableProviders()
-      .find(
-        (row) =>
-          row.settingsNs === this.config.modelNamespace &&
-          row.provider === provider &&
-          row.settingsPath.length === 2 &&
-          row.settingsPath[0] === 'providers' &&
-          row.settingsPath[1] === provider,
-      )
-    return { ...snapshot, protectedPreset: directory?.declared !== true }
+    const route = this.routes(provider)!
+    const { model, revision } = modelSnapshot(this.settings(), route, provider, id)
+    return { model, revision, protectedPreset: route.declared !== true }
   }
   async candidates(id: string) {
     if (!this.catalog || Date.now() - this.fetchedAt >= this.config.cacheTtlMs) await this.refresh()
     return catalogCandidates(this.catalog, id)
   }
   listModels() {
-    const section = this.settings()
-      .describe({ redactSecrets: true })
-      .find((row) => row.ns === this.config.modelNamespace)
+    const sections = this.settings().describe({ redactSecrets: true })
+    const section = sectionOf(sections, this.config.modelNamespace)
     if (!section) throw new Error('Model settings namespace is unavailable')
     const providers = (section.value as { providers?: Record<string, { models?: ModelFields[] }> }).providers ?? {}
-    return Object.entries(providers).flatMap(([provider, route]) =>
-      (route.models ?? []).map((model) => ({
+    const listed = new Map<string, { provider: string; id: string; name: string }[]>()
+    const add = (provider: string, models: unknown) => {
+      if (!Array.isArray(models)) return
+      listed.set(
         provider,
-        id: model.id,
-        name: model.name?.trim() || model.id,
-      })),
-    )
+        (models as ModelFields[]).map((model) => ({ provider, id: model.id, name: model.name?.trim() || model.id })),
+      )
+    }
+    for (const [provider, route] of Object.entries(providers)) add(provider, route.models)
+    // A provider row that serves a route replaces the dictionary entry of the same route.
+    for (const route of adapterRoutes(this.owner.get('llm'), this.config.modelNamespace, this.isRow)) {
+      if (route.kind !== 'row') continue
+      const profile = profileAt(sectionOf(sections, route.ns), route)
+      if (profile) add(route.provider, profile.models)
+    }
+    return [...listed.values()].flat()
   }
   async batchReview(targets: ReviewOptions['targets'], currency: Currency = 'USD', pricingSource = 'models.dev') {
     const request = requestSchema.parse({ action: 'batchReview', targets, currency, pricingSource })
@@ -205,6 +221,7 @@ export default class ModelMetadataService extends Service {
         } else catalogs.warnings.push(`basellm 未获取：${readableError(native.reason)}`)
         return catalogs
       },
+      this.routes,
     )
     return this.batchEditor.capture(review, request.currency)
   }
@@ -213,17 +230,8 @@ export default class ModelMetadataService extends Service {
   }
   private declaredProviders() {
     return new Set(
-      this.owner
-        .get('llm')
-        ?.listConfigurableProviders()
-        .filter(
-          (row) =>
-            row.declared === true &&
-            row.settingsNs === this.config.modelNamespace &&
-            row.settingsPath.length === 2 &&
-            row.settingsPath[0] === 'providers' &&
-            row.settingsPath[1] === row.provider,
-        )
+      adapterRoutes(this.owner.get('llm'), this.config.modelNamespace, this.isRow)
+        .filter((row) => row.declared === true)
         .map((row) => row.provider),
     )
   }
@@ -242,7 +250,7 @@ export default class ModelMetadataService extends Service {
     if (this.readModel(provider, id).protectedPreset && !allowPresetOverride) throw new Error('请明确开启覆盖预设参数')
     return saveModel(
       this.settings(),
-      this.config.modelNamespace,
+      this.routes(provider)!,
       provider,
       id,
       patch,
@@ -434,15 +442,12 @@ export default class ModelMetadataService extends Service {
     return quote
   }
   async recommend(provider: string, id: string, currency: Currency, pricingSource: string, forceRefresh = false) {
-    const section = this.settings()
-      .describe({ redactSecrets: true })
-      .find((row) => row.ns === this.config.modelNamespace)
-    const providers = (
-      section?.value as { providers?: Record<string, { displayName?: string; baseURL?: string }> } | undefined
-    )?.providers
-    if (!providers || !Object.hasOwn(providers, provider)) throw new Error('请先配置供应商')
-    const modelRevision = section!.revision
-    const route = providers[provider]!
+    const location = this.routes(provider)!
+    const section = sectionOf(this.settings(), location.ns)
+    const profile = profileAt(section, location) as { displayName?: string; baseURL?: string } | undefined
+    if (!section || !profile) throw new Error('请先配置供应商')
+    const modelRevision = section.revision
+    const route = profile
     const hints = {
       provider,
       ...(route.displayName ? { name: route.displayName } : {}),

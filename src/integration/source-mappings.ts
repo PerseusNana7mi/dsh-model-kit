@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { mappingState, sourceMapping, type SourceMapping, type MappingSource } from '../source-mapping.js'
 import { BASELLM_CATALOG_URL } from '../core/sources.js'
 import { object, readModel, type Currency, type SettingsPort } from './settings.js'
+import { dictRoutes, profileAt, type RouteResolver } from './routes.js'
 
 export const mappingKey = (ns: string, provider: string, id: string, source: MappingSource, currency: Currency) =>
   JSON.stringify([ns, provider, id, source, currency])
@@ -14,17 +15,19 @@ export class SourceMappings {
     private readonly modelNs: string,
     private readonly pluginNs: () => string,
     private readonly catalogUrl: () => string,
+    private readonly routes: RouteResolver = dictRoutes(modelNs),
   ) {}
   private snapshot(provider: string) {
     const settings = this.settings()
     const sections = settings.describe({ redactSecrets: true })
     const plugin = sections.find((row) => row.ns === this.pluginNs())
-    const model = sections.find((row) => row.ns === this.modelNs)
+    const location = this.routes(provider)!
+    // A provider row's namespace may be absent while the dictionary is configured; report it as changed, not missing.
+    const model = sections.find((row) => row.ns === location.ns)
     if (!plugin || !model) throw new Error('Settings namespace is unavailable')
-    const providers = object(object(model.value).providers ?? {})
-    const route = Object.hasOwn(providers, provider) ? object(providers[provider]) : undefined
+    const route = profileAt(model, location)
     const hiddenRoute = model.secrets?.some((secret) =>
-      ['api', 'baseURL'].some((key) => ['providers', provider, key].every((part, i) => secret.path[i] === part)),
+      ['api', 'baseURL'].some((key) => [...location.base, key].every((part, i) => secret.path[i] === part)),
     )
     // Never persist or return route URLs, headers or credentials.
     const routeHash =
@@ -97,7 +100,7 @@ export class SourceMappings {
     const state = this.read(provider, id)
     if (state.revision !== revision || state.modelRevision !== modelRevision)
       throw new Error('配置已变化，请重新读取后操作来源映射')
-    readModel(this.settings(), this.modelNs, provider, id)
+    readModel(this.settings(), this.routes(provider)!, provider, id)
     return state
   }
   reference(

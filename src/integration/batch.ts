@@ -5,20 +5,30 @@ import { MAX_PRICE } from '../core/limits.js'
 import { readableError } from '../core/errors.js'
 import { PRICE_KEYS, object, priceKey, readModel, readPrices } from './settings.js'
 import type { Currency, ModelPatch, PriceRecord, PriceSource, SettingsPort } from './settings.js'
+import { dictRoutes, redactedWithin, type RouteResolver } from './routes.js'
+import type { ReviewResult } from './review.js'
 
 type Review = NonNullable<Reply['batchReview']>
+/** One model namespace's single mutation; DSH 0.3 provider rows each own a namespace. */
+type ModelWrite = {
+  ns: string
+  ops: SettingsPathOp[]
+  /** The namespace's complete value after this write, used to confirm what was persisted. */
+  expected: unknown
+  revision: number
+  done: boolean
+}
 type Commit = Extract<Request, { action: 'batchCommit' }>
 type Result = NonNullable<Reply['batchSaved']>
 type Prepared = {
   signature: string
-  modelOps: SettingsPathOp[]
+  models: ModelWrite[]
   priceOps: SettingsPathOp[]
-  expectedModel: unknown
-  modelRevision: number
-  modelsDone: boolean
 }
 type Plan = {
   review: Review
+  /** Revision of every model namespace the review read, keyed by namespace. */
+  modelRevisions: Record<string, number>
   currency: Currency
   priceNamespace: string
   expiresAt: number
@@ -46,8 +56,11 @@ export class BatchEditor {
     private readonly modelNamespace: string,
     private readonly priceNamespace: () => string,
     private readonly declaredProviders: () => ReadonlySet<string>,
+    private readonly routes: RouteResolver = dictRoutes(modelNamespace),
   ) {}
-  capture(review: Review, currency: Currency): Review {
+  capture(input: Review | ReviewResult, currency: Currency): Review {
+    const { modelRevisions, ...review } = input as ReviewResult
+    const revisions = modelRevisions ?? { [this.modelNamespace]: review.modelRevision }
     for (const [key, plan] of this.plans) if (!plan.busy && plan.expiresAt <= Date.now()) this.plans.delete(key)
     if (this.plans.size >= 20) {
       const oldest = [...this.plans].find(([, plan]) => !plan.busy)
@@ -59,6 +72,7 @@ export class BatchEditor {
     const result = { ...structuredClone(review), ticket, expiresAt, writable: this.settings().writable }
     this.plans.set(ticket, {
       review: structuredClone(result),
+      modelRevisions: structuredClone(revisions),
       currency,
       priceNamespace: this.priceNamespace(),
       expiresAt,
@@ -81,18 +95,24 @@ export class BatchEditor {
     }
     return { sections, model, price, snapshot }
   }
-  private assertRevisions(plan: Plan, model: SettingsDescriptor, price: SettingsDescriptor) {
-    if (
-      model.revision !== (plan.prepared?.modelRevision ?? plan.review.modelRevision) ||
-      price.revision !== plan.review.priceRevision
-    )
+  /** Each model namespace must still be at the revision the plan read, or at the one its own write produced. */
+  private assertRevisions(plan: Plan, sections: SettingsDescriptor[], price: SettingsDescriptor) {
+    const done = new Map((plan.prepared?.models ?? []).map((write) => [write.ns, write]))
+    for (const [ns, revision] of Object.entries(plan.modelRevisions)) {
+      const current = sections.find((row) => row.ns === ns)
+      const write = done.get(ns)
+      const expected = write?.done ? write.revision : revision
+      if (current?.revision !== expected) throw new Error('配置已变化，请重新获取批量预览；不会覆盖外部修改')
+    }
+    if (price.revision !== plan.review.priceRevision)
       throw new Error('配置已变化，请重新获取批量预览；不会覆盖外部修改')
   }
   private prepare(plan: Plan, request: Commit, signature: string): Prepared {
-    const { model, price, snapshot } = this.sections()
-    this.assertRevisions(plan, model, price)
+    const { sections, price, snapshot } = this.sections()
+    this.assertRevisions(plan, sections, price)
     const declared = this.declaredProviders()
-    const modelGroups = new Map<string, unknown[]>()
+    // Keyed by the models array path within its namespace; one array replacement per route.
+    const modelGroups = new Map<string, { ns: string; path: string[]; models: unknown[] }>()
     const priceOps: SettingsPathOp[] = []
     const seen = new Set<string>()
     for (const selection of request.selections) {
@@ -108,7 +128,9 @@ export class BatchEditor {
         throw new Error('批量保存不能重复选择字段')
       if (!selection.fields.length && !selection.prices.length && !selection.updateReference)
         throw new Error('请选择需要保存的字段')
-      const current = readModel(snapshot, this.modelNamespace, selection.provider, selection.id)
+      const location = this.routes(selection.provider)!
+      if (!Object.hasOwn(plan.modelRevisions, location.ns)) throw new Error('供应商配置位置已变化，请重新获取批量预览')
+      const current = readModel(snapshot, location, selection.provider, selection.id)
       if (selection.fields.length) {
         if ((!declared.has(selection.provider) || row.protectedPreset) && !request.allowPresetOverride)
           throw new Error('请明确允许本次批量覆盖预设参数')
@@ -125,12 +147,15 @@ export class BatchEditor {
           !request.acceptDefaultOutputCap
         )
           throw new Error('请确认批量最大输出变化同时更新默认请求输出上限')
-        const path = ['providers', selection.provider, 'models']
-        if (model.secrets?.some((secret) => path.every((part, index) => secret.path[index] === part)))
-          throw new Error('模型列表含脱敏字段，不能批量替换')
-        const models = modelGroups.get(selection.provider) ?? structuredClone(current.models)
-        models[current.index] = { ...object(models[current.index]), ...patch }
-        modelGroups.set(selection.provider, models)
+        if (redactedWithin(current.section, current.path)) throw new Error('模型列表含脱敏字段，不能批量替换')
+        const groupKey = JSON.stringify([current.ns, current.path])
+        const group = modelGroups.get(groupKey) ?? {
+          ns: current.ns,
+          path: current.path,
+          models: structuredClone(current.models),
+        }
+        group.models[current.index] = { ...object(group.models[current.index]), ...patch }
+        modelGroups.set(groupKey, group)
       }
       if (selection.prices.length || selection.updateReference) {
         const key = priceKey(this.modelNamespace, selection.provider, selection.id)
@@ -214,22 +239,27 @@ export class BatchEditor {
         priceOps.push({ op: 'set', path: ['prices', key], value: next })
       }
     }
-    const modelOps: SettingsPathOp[] = [...modelGroups].map(([provider, value]) => ({
-      op: 'set',
-      path: ['providers', provider, 'models'],
-      value,
-    }))
-    const expectedModel = structuredClone(model.value)
-    for (const [provider, value] of modelGroups)
-      object(object(object(expectedModel).providers)[provider]).models = value
-    return {
-      signature,
-      modelOps,
-      priceOps,
-      expectedModel,
-      modelRevision: model.revision,
-      modelsDone: false,
+    const models = new Map<string, ModelWrite>()
+    for (const group of modelGroups.values()) {
+      const section = sections.find((row) => row.ns === group.ns)!
+      const write = models.get(group.ns) ?? {
+        ns: group.ns,
+        ops: [],
+        expected: structuredClone(section.value),
+        revision: section.revision,
+        done: false,
+      }
+      write.ops.push({ op: 'set', path: group.path, value: group.models })
+      // Apply the same replacement to the expected value so the persisted result can be confirmed.
+      const parent = group.path.slice(0, -1).reduce((node, key) => object(object(node)[key]), write.expected)
+      object(parent)[group.path.at(-1)!] = group.models
+      models.set(group.ns, write)
     }
+    // The adapter dictionary first, then provider rows in a stable order.
+    const ordered = [...models.values()].sort(
+      (a, b) => Number(b.ns === this.modelNamespace) - Number(a.ns === this.modelNamespace) || a.ns.localeCompare(b.ns),
+    )
+    return { signature, models: ordered, priceOps }
   }
   async commit(input: Commit): Promise<Result> {
     const request = requestSchema.parse(input)
@@ -246,9 +276,10 @@ export class BatchEditor {
     plan.busy = true
     try {
       const prepared = plan.prepared ?? this.prepare(plan, request, signature)
-      const { model, price } = this.sections()
-      this.assertRevisions(plan, model, price)
-      if (prepared.modelOps.length && !prepared.modelsDone) {
+      const { sections, price } = this.sections()
+      this.assertRevisions(plan, sections, price)
+      const pending = () => prepared.models.filter((write) => !write.done)
+      if (pending().length) {
         const declared = this.declaredProviders()
         if (
           request.selections.some(
@@ -262,29 +293,35 @@ export class BatchEditor {
           throw new Error('请明确允许本次批量覆盖预设参数')
         if (request.selections.some((row) => row.fields.includes('maxTokens')) && !request.acceptDefaultOutputCap)
           throw new Error('请确认批量最大输出变化同时更新默认请求输出上限')
-        for (const op of prepared.modelOps) {
-          if (model.secrets?.some((secret) => op.path.every((part, index) => secret.path[index] === part)))
+        for (const write of pending()) {
+          const section = sections.find((row) => row.ns === write.ns)
+          if (!section || write.ops.some((op) => redactedWithin(section, op.path as string[])))
             throw new Error('模型列表含脱敏字段，不能批量替换')
         }
       }
       plan.prepared = prepared
-      let models: Result['models'] = prepared.modelOps.length ? (prepared.modelsDone ? 'saved' : 'pending') : 'skipped'
+      const anyDone = () => prepared.models.some((write) => write.done)
+      const modelState = (): Result['models'] =>
+        !prepared.models.length ? 'skipped' : pending().length ? 'pending' : 'saved'
+      let models: Result['models'] = modelState()
       let prices: Result['prices'] = prepared.priceOps.length ? 'pending' : 'skipped'
       let stage: 'models' | 'prices' = 'models'
       try {
-        if (prepared.modelOps.length && !prepared.modelsDone) {
-          await this.settings().mutate(this.modelNamespace, prepared.modelOps, prepared.modelRevision)
-          prepared.modelsDone = true
-          models = 'saved'
-          const { model: after } = this.sections()
-          if (!same(after.value, prepared.expectedModel)) throw new Error('参数写入后配置再次变化，请重新获取预览')
-          prepared.modelRevision = after.revision
+        for (const write of pending()) {
+          await this.settings().mutate(write.ns, write.ops, write.revision)
+          write.done = true
+          const after = this.settings()
+            .describe({ redactSecrets: true })
+            .find((row) => row.ns === write.ns)
+          if (!after || !same(after.value, write.expected)) throw new Error('参数写入后配置再次变化，请重新获取预览')
+          write.revision = after.revision
         }
+        models = modelState()
         stage = 'prices'
         if (prepared.priceOps.length) {
           if (plan.expiresAt <= Date.now()) throw new Error('保存计划已过期，请重新获取预览')
-          const { model, price } = this.sections()
-          this.assertRevisions(plan, model, price)
+          const { sections, price } = this.sections()
+          this.assertRevisions(plan, sections, price)
           await this.settings().mutate(this.priceNamespace(), prepared.priceOps, plan.review.priceRevision)
           prices = 'saved'
         }
@@ -296,22 +333,27 @@ export class BatchEditor {
           message: '已保存本批选中参数和定价。',
         })
       } catch (error) {
-        if (stage === 'models' && !prepared.modelsDone) models = 'failed'
+        if (stage === 'models') models = pending().length ? 'failed' : 'saved'
         if (stage === 'prices') prices = 'failed'
         let retryable = false
         try {
-          const { model, price } = this.sections()
-          this.assertRevisions(plan, model, price)
-          retryable = plan.expiresAt > Date.now() && (!prepared.modelsDone || same(model.value, prepared.expectedModel))
+          const { sections, price } = this.sections()
+          this.assertRevisions(plan, sections, price)
+          retryable =
+            plan.expiresAt > Date.now() &&
+            prepared.models.every(
+              (write) => !write.done || same(sections.find((row) => row.ns === write.ns)?.value, write.expected),
+            )
         } catch {
           /* An ambiguous or conflicting write requires a fresh preview; never adopt a newer revision. */
         }
+        const partial = anyDone() && pending().length ? '部分供应商的模型参数已保存，' : ''
         return this.remember(plan, {
           models,
           prices,
           complete: false,
           retryable,
-          message: `${prepared.modelsDone ? '模型参数已保存，' : '本批保存未完成，'}未完成的选择已保留。${readableError(error)}${retryable ? ' 可按原报价重试。' : ' 请重新获取预览，不会覆盖外部修改。'}`,
+          message: `${partial || (anyDone() ? '模型参数已保存，' : '本批保存未完成，')}未完成的选择已保留。${readableError(error)}${retryable ? ' 可按原报价重试。' : ' 请重新获取预览，不会覆盖外部修改。'}`,
         })
       }
     } finally {

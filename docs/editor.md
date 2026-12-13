@@ -114,6 +114,7 @@
 ## 常见问题
 
 - **插件没有显示**：确认使用 `dsh plugin --profile desktop add dsh-model-kit` 安装到 Desktop profile，或通过插件管理界面安装本地预构建包；单独 `npm install` 不会挂载插件。完整退出并重启 Desktop，再核对宿主版本；不要仅凭“已启用”判断运行成功。
+- **页面显示“模型列表读取失败……HTTP 404”**：页面已加载，但插件的后台接口没有注册。常见原因是 profile 顶层直接安装了与宿主版本不一致的 `@deepseek-ai/dsh-typert-protocol`（例如在 0.3 宿主上保留了 0.2 的副本）：profile 内的副本会覆盖宿主自带版本，导致接口无法挂载。可执行 `dsh plugin --profile desktop list` 核对；如有，`dsh plugin --profile desktop remove @deepseek-ai/dsh-typert-protocol` 后完整重启 Desktop。
 - **供应商没有模型**：自定义供应商可从上游导入；继承目录请使用“内置模型参数覆盖与恢复”。
 - **没有参考价格**：核对数据源和币种；来源不足、有分歧或复杂计费时不会自动填入，可核对实际账单后手动填写。
 - **保存提示配置变化**：其他操作已经更新配置，重新读取并再次核对修改，不自动覆盖新配置。

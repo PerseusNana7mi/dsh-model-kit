@@ -8,8 +8,11 @@ import { effectivePrices, object, PRICE_KEYS, priceKey, readModel, readPrices } 
 import type { Currency, PriceRecord, PriceSource, SettingsPort } from './settings.js'
 import type { Prices } from '../core/catalog.js'
 import type { Reply } from '../wire.js'
+import { dictRoutes, profileAt, type RouteResolver } from './routes.js'
 
 type Review = NonNullable<Reply['batchReview']>
+/** Host-only: the revision of every model namespace the reviewed targets live in. Never sent to the client. */
+export type ReviewResult = Review & { modelRevisions: Record<string, number> }
 type Row = Review['rows'][number]
 export interface ReviewOptions {
   targets: { provider: string; id: string }[]
@@ -54,13 +57,21 @@ export async function reviewModels(
   declaredProviders: ReadonlySet<string>,
   options: ReviewOptions,
   loadCatalogs: () => Promise<ReviewCatalogs>,
-): Promise<Review> {
+  routes: RouteResolver = dictRoutes(modelNamespace),
+): Promise<ReviewResult> {
   const keys = options.targets.map(({ provider, id }) => priceKey(modelNamespace, provider, id))
   if (new Set(keys).size !== keys.length) throw new Error('批量核对不能重复选择同一模型')
   const sections = structuredClone(settings.describe({ redactSecrets: true }))
   const models = sections.find((row) => row.ns === modelNamespace)
   const prices = sections.find((row) => row.ns === priceNamespace)
   if (!models || !prices) throw new Error('批量核对的模型或价格配置不可用')
+  // Provider rows (DSH 0.3) keep their models in their own namespace; record each one the batch touches.
+  const modelRevisions: Record<string, number> = { [modelNamespace]: models.revision }
+  for (const { provider } of options.targets) {
+    const ns = routes(provider)?.ns
+    const row = ns === undefined ? undefined : sections.find((row) => row.ns === ns)
+    if (ns !== undefined && row) modelRevisions[ns] = row.revision
+  }
   const snapshot: SettingsPort = {
     describe: () => sections,
     writable: false,
@@ -84,9 +95,10 @@ export async function reviewModels(
       priceChanges: [],
     }
     try {
-      const { model } = readModel(snapshot, modelNamespace, provider, id)
+      const location = routes(provider)!
+      const { model, section } = readModel(snapshot, location, provider, id)
       row.name = model.name?.trim() || id
-      const route = object(object(object(models.value).providers)[provider])
+      const route = profileAt(section, location) ?? {}
       const hints = {
         provider,
         ...(typeof route.displayName === 'string' ? { name: route.displayName } : {}),
@@ -205,12 +217,15 @@ export async function reviewModels(
   })
   const latest = settings.describe({ redactSecrets: true })
   if (
-    latest.find((row) => row.ns === modelNamespace)?.revision !== models.revision ||
+    Object.entries(modelRevisions).some(
+      ([ns, revision]) => latest.find((row) => row.ns === ns)?.revision !== revision,
+    ) ||
     latest.find((row) => row.ns === priceNamespace)?.revision !== prices.revision
   ) {
     throw new Error('核对期间配置已变化，请重新生成批量预览')
   }
   return {
+    modelRevisions,
     checkedAt: Date.now(),
     modelRevision: models.revision,
     priceRevision: prices.revision,
