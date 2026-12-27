@@ -7,15 +7,18 @@ import { boot, initProfile, readProfilePatches } from '@deepseek-ai/dsh-app-boot
 import ConfigEditor from '@deepseek-ai/dsh-config-editor'
 import Settings from '@deepseek-ai/dsh-settings'
 import Typert from '@deepseek-ai/dsh-typert-registry'
-import { Config as PiAiConfig } from '@deepseek-ai/dsh-llm-pi-ai'
-import { Config as ProviderRowConfig } from '@deepseek-ai/dsh-llm-pi-ai/provider'
+import Llm from '@deepseek-ai/dsh-llm'
+import * as PiAi from '@deepseek-ai/dsh-llm-pi-ai'
+import * as ProviderRow from '@deepseek-ai/dsh-llm-pi-ai/provider'
 import Plugin from '../lib/index.js'
 import { PACKAGE_NAME } from '../lib/package-identity.js'
 
 // An isolated profile uses the real boot, Loader, Settings and disk editor.
-// Most cases use a narrow schema fixture. The explicit PiAiConfig case below
-// exercises the official full schema, not adapter hooks or model requests.
-async function fixture(t, defaultDirectory = true, metadataConfig = {}, adapterConfig, rows = []) {
+// Supply liveProviders to mount the official LLM and adapter services instead of a simulated directory.
+async function fixture(
+  t,
+  { defaultDirectory = true, metadataConfig = {}, adapterConfig, rows = [], liveProviders } = {},
+) {
   const scratch = resolve('work')
   await mkdir(scratch, { recursive: true })
   const home = await mkdtemp(join(scratch, 'settings-'))
@@ -37,13 +40,14 @@ async function fixture(t, defaultDirectory = true, metadataConfig = {}, adapterC
           { id: 'settings', name: 'cordis:test-settings' },
           { id: 'config-editor', name: 'cordis:test-editor' },
           { id: 'model-metadata', name: 'cordis:test-metadata', config: metadataConfig },
+          ...(liveProviders ? [{ id: 'llm', name: 'cordis:test-llm' }] : []),
           // DSH 0.3 provider rows: each row's whole section is one route's profile.
           ...rows.map(({ id, config }) => ({ id, name: 'cordis:test-provider-row', config })),
           {
             id: 'llm-pi-ai',
             name: 'cordis:test-models',
             config: {
-              providers: {
+              providers: liveProviders ?? {
                 'gateway.with/slashes': {
                   api: 'openai-completions',
                   baseURL: 'https://example.test/v1',
@@ -142,12 +146,14 @@ async function fixture(t, defaultDirectory = true, metadataConfig = {}, adapterC
         'test-editor': ConfigEditor,
         'test-metadata': Plugin,
         [PACKAGE_NAME]: Plugin,
-        'test-models': Models,
-        // The official row name and schema; apply is inert because these tests fake the adapter's route registry.
-        'test-provider-row': { name: 'llm-pi-ai-provider', Config: ProviderRowConfig, apply() {} },
+        'test-llm': Llm,
+        'test-models': liveProviders ? PiAi : Models,
+        'test-provider-row': liveProviders
+          ? ProviderRow
+          : { name: ProviderRow.name, Config: ProviderRow.Config, apply() {} },
       })
     })
-    if (defaultDirectory)
+    if (defaultDirectory && !liveProviders)
       ctx.provide('llm', {
         listConfigurableProviders: () => [
           {
@@ -173,8 +179,56 @@ async function fixture(t, defaultDirectory = true, metadataConfig = {}, adapterC
 
 const provider = 'gateway.with/slashes'
 
+test('DSH 0.4 pi-ai routes retain Google compat and custom off values across edits and restart', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => assert.fail('Unexpected network request'))
+  const compat = { thinkingConfig: 'level', requiresToolCallId: true }
+  const config = {
+    api: 'google-generative-ai',
+    baseURL: 'https://example.test/v1',
+    models: [
+      { id: 'm', compat, input: ['text', 'image'], reasoningEfforts: { off: 'none', high: 'high' } },
+      { id: 'inherited-input', input: [] },
+    ],
+  }
+  const rows = [{ id: 'row-google', config: { ...config, provider: 'custom-row' } }]
+  const { ctx, start } = await fixture(t, { rows, liveProviders: { 'custom-dict': config } })
+  const routes = ['custom-dict', 'custom-row']
+  for (const provider of routes) {
+    // The wire contract represents an inherited modality as an absent field.
+    const inherited = await ctx.modelMetadataUi.execute({ action: 'read', provider, id: 'inherited-input' })
+    assert.equal(inherited.model.input, undefined)
+    const current = await ctx.modelMetadataUi.execute({ action: 'read', provider, id: 'm' })
+    assert.equal(current.protectedPreset, false)
+    await ctx.modelMetadataUi.execute({
+      action: 'model',
+      provider,
+      id: 'm',
+      revision: current.revision,
+      patch: { name: provider, maxTokens: 8192 },
+      acceptDefaultOutputCap: true,
+    })
+  }
+  await ctx.fiber.dispose()
+  const restarted = await start()
+  const sections = restarted.settings.describe({ redactSecrets: true })
+  for (const provider of routes) {
+    const { model } = restarted.modelMetadata.readModel(provider, 'm')
+    assert.equal(model.name, provider)
+    assert.equal(model.maxTokens, 8192)
+    assert.deepEqual(model.input, ['text', 'image'])
+    assert.deepEqual(model.reasoningEfforts, { off: 'none', high: 'high' })
+  }
+  // Schemastery also initializes optional chat template dictionaries.
+  assert.partialDeepStrictEqual(sections.find((row) => row.ns === 'row-google').value.models[0].compat, compat)
+  assert.partialDeepStrictEqual(
+    sections.find((row) => row.ns === 'llm-pi-ai').value.providers['custom-dict'].models[0].compat,
+    compat,
+  )
+  assert.equal(fetch.mock.callCount(), 0)
+})
+
 test('official llm-pi-ai Config preserves model fields, overrides and native prices through Settings restart', async (t) => {
-  const { ctx, start } = await fixture(t, true, {}, PiAiConfig)
+  const { ctx, start } = await fixture(t, { adapterConfig: PiAi.Config })
   const service = ctx.modelMetadata
   const before = service.readModel(provider, 'm')
   const originalRoute = structuredClone(
@@ -636,7 +690,7 @@ test('batch native multiplier snapshots persist at zero without losing cached or
 })
 
 test('batch review shares fresh downloads, preserves real Settings and isolates metadata failures', async (t) => {
-  const { ctx, profile } = await fixture(t, true, { cacheTtlMs: 0 })
+  const { ctx, profile } = await fixture(t, { metadataConfig: { cacheTtlMs: 0 } })
   const service = ctx.modelMetadata
   await service.savePrices(provider, 'm', { input: 0 }, service.readPrices(provider, 'm').revision, 'CNY')
   const before = await readFile(profile.patchPath, 'utf8')
@@ -704,7 +758,7 @@ test('batch review rejects configuration changes made during downloads through t
 })
 
 test('preset protection follows the host directory and ignores unrelated paths', async (t) => {
-  const { ctx } = await fixture(t, false)
+  const { ctx } = await fixture(t, { defaultDirectory: false })
   let rows = [{ provider, settingsNs: 'llm-pi-ai', settingsPath: ['other', provider], declared: false }]
   ctx.provide('llm', { listConfigurableProviders: () => rows })
   assert.equal(ctx.modelMetadata.readModel(provider, 'm').protectedPreset, true)
@@ -1140,7 +1194,7 @@ test('multiplier uses the previewed quote even when the catalog changes; expired
 })
 
 test('builtin overrides set and unset individual fields through real Settings and restart', async (t) => {
-  const { ctx, start } = await fixture(t, false)
+  const { ctx, start } = await fixture(t, { defaultDirectory: false })
   function register(runtime) {
     runtime.provide('llm', {
       listConfigurableProviders: () => [
@@ -1220,7 +1274,7 @@ test('builtin overrides set and unset individual fields through real Settings an
 })
 
 test('model import uses host discovery and persists atomically through Settings and restart', async (t) => {
-  const { ctx, start } = await fixture(t, false)
+  const { ctx, start } = await fixture(t, { defaultDirectory: false })
   ctx.provide('llm', {
     listConfigurableProviders: () => [
       {
@@ -1572,7 +1626,11 @@ function provideRowDirectory(ctx, discoverModels = async () => []) {
 }
 
 test('provider rows are listed, edited, priced and remembered in their own namespace through real Settings', async (t) => {
-  const { ctx, start, profile } = await fixture(t, false, {}, PiAiConfig, providerRows)
+  const { ctx, start, profile } = await fixture(t, {
+    defaultDirectory: false,
+    adapterConfig: PiAi.Config,
+    rows: providerRows,
+  })
   provideRowDirectory(ctx)
   const service = ctx.modelMetadata
   const rowSection = () => ctx.settings.describe({ redactSecrets: true }).find((row) => row.ns === 'row-gateway')
@@ -1666,7 +1724,7 @@ test('provider rows are listed, edited, priced and remembered in their own names
 })
 
 test('provider rows support import and builtin overrides through the adapter discovery namespace', async (t) => {
-  const { ctx, start } = await fixture(t, false, {}, PiAiConfig, providerRows)
+  const { ctx, start } = await fixture(t, { defaultDirectory: false, adapterConfig: PiAi.Config, rows: providerRows })
   const namespaces = []
   provideRowDirectory(ctx, async (ns, request) => {
     namespaces.push([ns, request.provider])
@@ -1731,7 +1789,7 @@ test('provider rows support import and builtin overrides through the adapter dis
 })
 
 test('batch save writes once per model namespace and retries only the namespace that failed', async (t) => {
-  const { ctx, start } = await fixture(t, false, {}, PiAiConfig, providerRows)
+  const { ctx, start } = await fixture(t, { defaultDirectory: false, adapterConfig: PiAi.Config, rows: providerRows })
   provideRowDirectory(ctx)
   t.mock.method(
     globalThis,
@@ -1806,7 +1864,7 @@ test('batch save writes once per model namespace and retries only the namespace 
 })
 
 test('batch save refuses a row changed outside the plan without adopting its new revision', async (t) => {
-  const { ctx } = await fixture(t, false, {}, PiAiConfig, providerRows)
+  const { ctx } = await fixture(t, { defaultDirectory: false, adapterConfig: PiAi.Config, rows: providerRows })
   provideRowDirectory(ctx)
   t.mock.method(
     globalThis,
@@ -1835,7 +1893,7 @@ test('batch save refuses a row changed outside the plan without adopting its new
 
 test('a directory entry that is not an llm-pi-ai provider row is never edited', async (t) => {
   // The plugin's own entry has volatile fields and an empty path shape, but is not a provider row.
-  const { ctx } = await fixture(t, false, {}, PiAiConfig, providerRows)
+  const { ctx } = await fixture(t, { defaultDirectory: false, adapterConfig: PiAi.Config, rows: providerRows })
   ctx.provide('llm', {
     listConfigurableProviders: () =>
       rowDirectory({

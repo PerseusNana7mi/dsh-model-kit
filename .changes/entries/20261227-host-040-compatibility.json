@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "changes": [
+    {
+      "zh": "支持 DSH Desktop 0.4.0-rc.1 及后续 0.4.x，保留 0.2.x 和 0.3.x 兼容。插件的宿主版本标识简化为 >=0.2.0-rc.2 <0.5.0-0。",
+      "en": "Added support for DSH Desktop 0.4.0-rc.1 and later 0.4.x releases while retaining 0.2.x and 0.3.x compatibility. The plugin now displays a shorter host version range of >=0.2.0-rc.2 <0.5.0-0."
+    },
+    {
+      "zh": "最大输出确认提示补充说明，DSH 0.4 可能根据剩余上下文调低单次请求的输出上限。",
+      "en": "The output limit confirmation now explains that DSH 0.4 may lower the cap for an individual request based on the remaining context."
+    },
+    {
+      "zh": "修复仅配置了 off 档时，重新勾选“推理 / 思考”会丢失自定义 off 请求值的问题。",
+      "en": "Re-enabling reasoning now preserves a custom off value when off is the only configured level."
+    }
+  ]
+}

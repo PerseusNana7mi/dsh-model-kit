@@ -54,9 +54,10 @@ try {
         await expect(page.getByRole('searchbox')).toBeFocused()
         await check()
         await page.setViewportSize({ width: viewport - 30, height: 850 })
-        await page.waitForTimeout(50)
-        await check()
+        // Edge may deliver resize after the next frame. Wait for the actual bounds.
+        await expect(check).toPass({ timeout: 2000 })
         await page.getByRole('searchbox').press('Escape')
+        await page.setViewportSize({ width: viewport, height: 850 })
       }
       await page.close()
     }

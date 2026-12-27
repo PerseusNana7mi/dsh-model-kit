@@ -35,14 +35,19 @@ export function apply(ctx: Context) {
         }
       }
       const subscribeChanges = (listener: () => void) => {
-        const disposers = [
-          scoped.remote.$on('settings/document-updated', listener),
-          scoped.remote.$on('llm/adapters-updated', listener),
-          scoped.on('connection/reset', listener),
-        ]
-        return () => {
-          for (const dispose of disposers) dispose()
+        const disposers: (() => void)[] = []
+        const unsubscribe = () => {
+          for (const dispose of disposers.splice(0).reverse()) dispose()
         }
+        try {
+          disposers.push(scoped.remote.$on('settings/document-updated', listener))
+          disposers.push(scoped.remote.$on('llm/adapters-updated', listener))
+          disposers.push(scoped.on('connection/reset', listener))
+        } catch (error) {
+          unsubscribe()
+          throw error
+        }
+        return unsubscribe
       }
       const child = scoped.slots.inject('settings.section', () =>
         scoped.slots.register(

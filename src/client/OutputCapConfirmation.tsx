@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef } from 'react'
 
-const explanation = '例如填 8192，默认每次最多输出 8192 tokens；回答可以更短，设得太小可能被截断。'
+const explanation =
+  '例如填 8192，默认每次最多输出 8192 tokens。设得太小可能截断回答。DSH 0.4 可能根据剩余上下文调低本次请求的上限。'
 
 export function OutputCapConfirmation({
   confirmed,

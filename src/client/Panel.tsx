@@ -491,7 +491,7 @@ export function Panel({ call, subscribeChanges }: PanelProps) {
                           reasoning: e.target.checked ? 'custom' : 'disabled',
                           efforts:
                             e.target.checked && !Object.keys(draft.efforts).some((key) => key !== 'off')
-                              ? { medium: 'medium' }
+                              ? { ...draft.efforts, medium: 'medium' }
                               : draft.efforts,
                         })
                       }
@@ -526,7 +526,7 @@ export function Panel({ call, subscribeChanges }: PanelProps) {
                       onChange={(e) => setDraft({ ...draft, context: e.target.value })}
                     />
                   </label>
-                  <label title="保存此值也会更新每次请求的默认输出上限">
+                  <label title="保存此值也会更新每次请求的默认输出上限。DSH 0.4 可能根据剩余上下文调低本次请求的上限。">
                     最大输出 tokens
                     <input
                       placeholder="留空保留原值"

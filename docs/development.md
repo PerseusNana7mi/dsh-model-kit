@@ -2,7 +2,7 @@
 
 ## 环境与命令
 
-- Node.js ≥ 22.19；主开发测试依赖锁定 DSH `0.3.0-rc.1`、Cordis `4.2.0`、Loader `1.2.0`，Schemastery 解析为 `3.20.0`。插件依赖 Schemastery `~3.18.5 || ~3.19.0 || ~3.20.0`，在 0.2.x 与 0.3.x 宿主中均与宿主共用一份。对外 peer 使用下述兼容范围。
+- Node.js ≥ 22.19；开发与集成测试锁定 DSH `0.4.0-rc.1`、Cordis `4.3.0`、Loader `1.3.0`、Schemastery `3.21.0` 和 pi-ai `1.11.0`。对外兼容范围见下文。
 - 使用 `package-lock.json` 安装依赖；锁文件下载地址使用 npm 官方 registry。
 - 浏览器脚本当前使用本机 Microsoft Edge 的 headless 通道，需要已安装 Edge；`npm ci` 不会安装 Edge。
 
@@ -29,15 +29,26 @@ npm pack
 
 ## 宿主版本兼容策略
 
-所有 DSH peer 与 `engines.dsh` 使用 `^0.2.0-rc.2 || ^0.2.1-alpha.1 || ^0.2.2-rc.1 || ^0.3.0-rc.1`：保留 0.2.x，新增 0.3.0-rc.1 起的 0.3.x，排除早于 rc.1 的 `0.3.0-alpha.*` 以及 `0.4.0` 及其预发布。`0.2.1-rc.5` 起的[兼容检查器](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.1-rc.5/packages/boot/app-boot/src/plugin-compatibility.ts)在插件自有 `engines.dsh` 存在时只按该字段决定，未声明时才回退 DSH peers。npm 安装仍独立检查 peer 依赖。两处声明应保持一致。Cordis peer 为 `^4.0.4`、Loader 为 `^1.0.5`，覆盖 0.2.x 与 0.3.0-rc.1 宿主所用版本，并接受同一主版本内后续的次版本，避免 DSH 后续 rc 升级 Cordis／Loader 次版本时 npm 报告 peer 不满足；主版本变化（Cordis 5、Loader 2）仍需重新适配。插件只通过 Service、Context、fiber.entry 等基础接口使用二者，次版本若有不兼容变化需依赖宿主测试发现。React 保持 `^18.3.1`。Schemastery 仍按次版本列出，因为它是插件自身依赖，范围外的版本会另装一份而不再与宿主共用。
+插件的宿主兼容标识为 `>=0.2.0-rc.2 <0.5.0-0`。DSH 的[兼容检查器](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.1/packages/boot/app-boot/src/plugin-compatibility.ts)优先读取 `engines.dsh`，缺省时才检查 DSH peer。宿主启用 `includePrerelease: true`，连续区间允许中间的预发布版本通过检查，包括 0.3.0 和 0.4.0 的 alpha；上限 `<0.5.0-0` 排除 0.5.0 的所有预发布与正式版本。
 
-当前宿主检查器（0.3.0-rc.1 中逻辑不变）使用 `includePrerelease: true`，因此上述范围还允许后续 `0.2.x`／`0.3.x` 的预发布进入加载检查。npm 默认规则不同：每个新补丁版本的预发布需要显式加入范围；例如 `0.2.3-alpha.1`、`0.3.1-alpha.1` 会通过 DSH 检查，但不满足 npm 默认 peer 判断。后续支持此类版本时，应核对接口、补充范围并回归测试，不依赖用户强制安装或版本豁免。
+npm 独立检查 DSH peer，使用 `^0.2.0-rc.2 || ^0.2.1-alpha.1 || ^0.2.2-rc.1 || ^0.3.0-rc.1 || ^0.4.0-rc.1`。这覆盖三个系列的正式版本，并明确列出支持的预发布起点。早于相应 rc 的 0.3.0／0.4.0 alpha 或新补丁的预发布（例如 `0.4.1-alpha.1`）虽可通过宿主检查，仍不满足 npm 默认 peer 判断。新增预发布基线前应核对接口、补充 peer 和回归测试，不依赖强制安装或版本豁免。
 
-`test/peer-compatibility.test.mjs` 调用当前安装宿主的真实检查器，覆盖 engines 优先级、未声明时的 peer 回退、版本边界以及实际安装版本与锁文件一致性。Settings 测试既保留有限字段 fixture，又补充真实 llm-pi-ai 完整 Config schema 的保存与重启检查；后者仍不代表运行了完整适配器服务、internal/config 钩子或真实模型请求。UI 测试使用 Edge 和模拟远程响应，没有覆盖真实 Gateway 的 owner／受限身份授权。当前操作管理 profile 全局配置，未声明 resources 不视为已知缺陷；如以后支持受限连接，需按实际身份和授权策略单独验证，不能把 Web profile 等同于非 owner。
+Cordis、Loader 与 React 的 peer 分别为 `^4.0.4`、`^1.0.5`、`^18.3.1`。Schemastery 是运行依赖，范围为 `~3.18.5 || ~3.19.0 || ~3.20.0 || ~3.21.0`，以便与各宿主共享实例。升级时检查锁文件和实际安装树，避免加载第二份 schema 库。
+
+`test/peer-compatibility.test.mjs` 调用当前安装宿主的检查器，覆盖 engines 优先级、peer 回退、DSH 与 npm 的版本边界、实际安装版本和锁文件一致性。允许加载不代表已在对应 Desktop 上验收。Edge 界面测试模拟远程响应，未覆盖真实 Gateway 的 owner／受限身份授权。当前操作管理 profile 全局配置；如以后支持受限连接，需按实际身份和授权策略单独验证。
+
+### DSH 0.4.0-rc.1 适配记录
+
+- 对照[官方变更](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1)，Settings 的脱敏读取与 revision 写入、LLM 目录与发现、供应商行定位及 Typert 调用契约仍适用。Cordis 4.3 将关联服务名中的点号归一为冒号。为兼容旧宿主，客户端仍注入 `remote.modelMetadataUi`。`test/client-artifact.test.mjs` 用 Cordis 注册 `remote:modelMetadataUi` 并验证构建产物的注入与清理，远程响应和插槽使用模拟实现。
+- 宿主可能按[剩余上下文调整请求上限](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.1/packages/llm/llm/src/output-cap.ts)。保留修改 `maxTokens` 时的确认，不将动态上限写回配置。Off 档允许自定义请求值，保留未编辑的图片输入和协议专用字段。
+- `test/settings.test.mjs` 在临时 profile 加载官方 LLM、llm-pi-ai 和 provider 插件，走实际供应商目录及配置钩子，验证字典与独立行保存、重启后保留 `input`、`reasoningEfforts.off`、`compat.thinkingConfig` 和 `compat.requiresToolCallId`。其他用例继续使用受控目录与 schema。未发送模型请求。
+- 本地验证（Windows、Node.js 22.19.0、DSH 0.4.0-rc.1）通过 `npm run verify`（126 项 Node 测试）和 `npm run test:ui`（六组 Edge 测试）。浏览器检查涵盖重新启用推理时保留 off 值、图片输入切换和输出上限提示。
+- 真实 Desktop 验收（Windows、DSH 0.4.0-rc.1）：安装本次适配的本地测试包后，用户确认功能正常。验收时测试包版本为 `0.2.0`，随后更新发布版本号至 `0.2.1`。
+- 旧版回归（Windows、Node.js 26.15.1）使用当前构建的服务端产物与隔离安装的历史锁文件，分别运行对应提交的 Settings 测试。DSH `0.2.2-rc.1`（`v0.1.7`）通过 29 项，`0.3.0-rc.1`（`d041f08`）通过 34 项。两组都使用临时 profile 和模拟目录。
 
 ### DSH 0.3.0-rc.1 适配记录
 
-开发依赖已切换到 0.3.0-rc.1，0.2.x 保留在对外范围内但不再作为本地测试依赖。插件使用的 Settings（describe／mutate／writable、revision、secrets）、LLM（listConfigurableProviders、discoverModels 及 settingsNs／settingsPath／declared 字段）、Typert（TypertRemoteService、InvocationDescriptor、codec.create、RemoteError 及 gateway 错误码）和 llm-pi-ai 的 models／modelOverrides 字段签名与 0.2.2-rc.1 一致，源码无需修改。0.3.0-rc.1 中 RemoteError 改为继承 HarnessError，构造参数不变。插件自带 Zod 4.3.6 仍与宿主所用 Zod 分开打包，未改变。
+当时开发依赖切换到 0.3.0-rc.1，保留 0.2.x 兼容。插件使用的 Settings（describe／mutate／writable、revision、secrets）、LLM（listConfigurableProviders、discoverModels 及 settingsNs／settingsPath／declared 字段）、Typert（TypertRemoteService、InvocationDescriptor、codec.create、RemoteError 及 gateway 错误码）和 llm-pi-ai 的 models／modelOverrides 字段签名与 0.2.2-rc.1 一致，源码无需修改。0.3.0-rc.1 中 RemoteError 改为继承 HarnessError，构造参数不变。插件自带 Zod 4.3.6 仍与宿主所用 Zod 分开打包，未改变。
 
 测试侧仅 Settings 集成夹具需要补充 ProfileContext 新字段 `overlayPaths`（0.3 从覆盖文件路径读取，0.2.x 使用 `overlays`，夹具同时提供两者）。
 
@@ -45,7 +56,7 @@ npm pack
 
 真实 Settings 测试使用官方 provider-row Config schema 挂载两行，覆盖列表、单模型保存、只改变行命名空间、价格、来源映射与路由变化失效、导入、内置覆盖与恢复、脱敏头部保留、重启恢复、批量按命名空间写入与单命名空间重试、外部修改拒绝，以及非供应商行条目不被编辑。测试中的行插件不运行适配器注册逻辑，宿主目录由测试提供；真实 Desktop 中供应商行的加载、目录生效规则与配置编辑器拒绝情况仍需验收。
 
-升级到 DSH 0.4 系列前需重新评估接口并更新范围。固定历史源码引用和费用接口研究保留其原版本。
+升级到 DSH 0.5 系列前需重新评估接口并更新范围。固定历史源码引用和费用接口研究保留其原版本。
 
 ## 目录职责
 

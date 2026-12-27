@@ -172,6 +172,22 @@ try {
   assert.deepEqual(await page.evaluate(() => window.harness.calls.find((r) => r.action === 'model').patch), {
     name: 'Renamed image model',
   })
+  await open('off-only')
+  await select('gpt-a')
+  await expect(page.getByLabel('图片输入', { exact: true })).not.toBeChecked()
+  await page.getByLabel('图片输入', { exact: true }).check()
+  await page.getByLabel('推理 / 思考', { exact: true }).uncheck()
+  await page.getByLabel('推理 / 思考', { exact: true }).check()
+  await save()
+  assert.deepEqual(await page.evaluate(() => window.harness.calls.find((r) => r.action === 'model').patch), {
+    input: ['text', 'image'],
+    reasoningEfforts: { off: 'none', medium: 'medium' },
+  })
+  await page.getByLabel('图片输入', { exact: true }).uncheck()
+  await save()
+  assert.deepEqual(await page.evaluate(() => window.harness.calls.filter((r) => r.action === 'model')[1].patch), {
+    input: ['text'],
+  })
   for (const width of [390, 1000]) {
     await page.setViewportSize({ width, height: 750 })
     await open('save-layout')
@@ -420,6 +436,8 @@ try {
   const confirmationHeight = await page.locator('.dmm-output-confirm').evaluate((element) => element.offsetHeight)
   await expect(page.getByRole('button', { name: '解释默认输出上限' })).toHaveCount(0)
   await expect(page.locator('.dmm-output-confirm label span')).toHaveAttribute('title', /例如填 8192/)
+  await expect(page.locator('.dmm-output-confirm label span')).toHaveAttribute('title', /DSH 0\.4.*剩余上下文/)
+  await expect(cap).toHaveAttribute('aria-description', /DSH 0\.4.*剩余上下文/)
   await expect(page.locator('.dmm-output-confirm-row')).not.toHaveAttribute('title')
   const callsBeforeConfirmation = await page.evaluate(() => window.harness.calls.length)
   await save()

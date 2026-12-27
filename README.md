@@ -16,7 +16,7 @@
 
 [安装](#安装) · [快速开始](#快速开始) · [使用说明](docs/editor.md) · [文档索引](docs/README.md) · [开发](docs/development.md)
 
-面向 **DSH Desktop 0.2.x 及 0.3.0-rc.1 起的 0.3.x**，在 **设置 → 模型信息助手** 中管理已配置模型。开发测试基线为 `0.3.0-rc.1`。0.3 新增的独立供应商行（provider row）中的模型同样可以编辑，详见 [兼容策略](docs/development.md#宿主版本兼容策略)。
+在 **设置 → 模型信息助手** 中管理已配置模型，包括 DSH 0.3 引入的独立供应商行。支持 **DSH Desktop 0.2.x、0.3.x 和 0.4.x**，当前开发测试基线为 `0.4.0-rc.1`。预发布版本范围详见 [兼容策略](docs/development.md#宿主版本兼容策略)。
 
 <a href="https://raw.githubusercontent.com/PerseusNana7mi/dsh-model-kit/2d5ea37/assets/model-kit-ui.png"><img src="https://raw.githubusercontent.com/PerseusNana7mi/dsh-model-kit/2d5ea37/assets/model-kit-ui.png" alt="模型信息助手界面：模型参数与参考单价" width="600"></a>
 
@@ -70,7 +70,7 @@ npm pack
 
 ## 使用前了解
 
-- **最大输出会影响请求行为。** 显式保存 `maxTokens` 也会设置每次请求的默认输出上限。
+- **最大输出会影响请求行为。** 显式保存 `maxTokens` 也会设置每次请求的默认输出上限。DSH 0.4 可能根据剩余上下文进一步调低单次请求的上限。
 - **补全有明确例外。** 已有名称、容量和具体推理档通常保留；图片能力以及 false/空推理档可被可靠建议补入草稿，保存前可核对或撤销。
 - **推理支持是部分识别。** 自动读取可识别的 effort 档位；仅有思考开关或预算信息时不推断档位。手动首次启用默认 `medium`，不代表已经验证接口支持。
 - **显示的是单价，不是费用账单。** 价格保存在插件配置，当前不计算会话费用，也不接入 DSH 原生费用统计。分时、阶梯及其他复杂计费不自动压成固定价格。

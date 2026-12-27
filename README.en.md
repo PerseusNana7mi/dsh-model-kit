@@ -14,7 +14,7 @@
 
 **Model metadata assistant for DeepSeek Harness:** review model capabilities and reference prices before saving them to DSH.
 
-Designed for **DSH Desktop 0.2.x and 0.3.x from 0.3.0-rc.1**. The development and integration-test baseline is `0.3.0-rc.1`. Models in the standalone provider rows introduced in 0.3 can be edited as well. See the [compatibility policy](docs/development.md#宿主版本兼容策略).
+Supports **DSH Desktop 0.2.x, 0.3.x and 0.4.x**, including standalone provider rows introduced in 0.3. The development and integration-test baseline is `0.4.0-rc.1`. For prerelease support, see the [compatibility policy](docs/development.md#宿主版本兼容策略).
 
 <a href="https://raw.githubusercontent.com/PerseusNana7mi/dsh-model-kit/2d5ea37/assets/model-kit-ui.png"><img src="https://raw.githubusercontent.com/PerseusNana7mi/dsh-model-kit/2d5ea37/assets/model-kit-ui.png" alt="Model Kit settings page showing model capabilities and reference prices" width="600"></a>
 
@@ -63,7 +63,7 @@ Writes use DSH's Settings API and its revision check. If another operation chang
 
 ## Important limits
 
-- Saving an explicit `maxTokens` also sets the default output limit for requests, not just a displayed capacity.
+- Saving an explicit `maxTokens` also sets the default output limit for requests. DSH 0.4 may lower that limit for an individual request based on the remaining context.
 - Reasoning effort levels are only filled when recognized from an official model catalog. Merely knowing that a model can reason does not establish supported effort levels. Manually enabling reasoning defaults to `medium`, which is a plugin default rather than verified provider support.
 - Saved prices are unit rates, not a bill. Session cost calculation and integration with DSH's native usage statistics are not implemented.
 - Switching currency replaces that model's previously saved rates in the other currency. Complex or tiered prices are not converted into a fixed rate.

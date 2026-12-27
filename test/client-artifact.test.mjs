@@ -2,10 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'
+import { Context } from '@deepseek-ai/cordis'
 import * as React from 'react'
 import * as jsx from 'react/jsx-runtime'
 
-test('distributed client registers a lazy DSH module factory and exports the plugin', async () => {
+test('distributed client registers a lazy DSH module factory and exports the plugin', async (t) => {
   const manifest = JSON.parse(await readFile('package.json', 'utf8'))
   assert.equal(manifest.exports['./client'].default, './lib/client.js')
   let registered
@@ -31,11 +32,18 @@ test('distributed client registers a lazy DSH module factory and exports the plu
   let call
   let subscribeChanges
   const listeners = new Map()
+  let failOn
   const listen = (name, fn) => {
+    if (name === failOn) throw new Error('Subscription unavailable')
     listeners.set(name, fn)
     return () => listeners.delete(name)
   }
   let namespaceDisposed = false
+  let injection
+  // DSH 0.4 provides colon-separated service keys. Earlier clients require the dotted spelling.
+  const host = new Context()
+  t.after(() => host.fiber.dispose())
+  host.provide('remote:modelMetadataUi', { execute: async () => ({ ok: true, value: { models: [] } }) })
   let unmounted = false
   const effects = []
   sandbox.document = { createElement: () => ({ remove() {} }), head: { append() {} } }
@@ -78,27 +86,32 @@ test('distributed client registers a lazy DSH module factory and exports the plu
     },
     inject: (names, fn) => {
       assert.deepEqual(Array.from(names), ['remote.modelMetadataUi'])
-      fn({
-        slots,
-        on: listen,
-        remote: { $on: listen, modelMetadataUi: { execute: async () => ({ ok: true, value: { models: [] } }) } },
-        effect: ctx.effect,
-      })
-      return {
-        dispose: async () => {
+      injection = host.inject(names, (scoped) => {
+        scoped.effect(() => () => {
           namespaceDisposed = true
-        },
-      }
+        })
+        fn({
+          slots,
+          on: listen,
+          remote: { $on: listen, modelMetadataUi: scoped.get('remote:modelMetadataUi') },
+          effect: (fn) => scoped.effect(fn),
+        })
+      })
+      return injection
     },
   }
   plugin.apply(ctx)
   const cleanup = await Promise.all(effects)
+  await injection
   assert.equal((await call({ action: 'list' })).models.length, 0)
   let invalidations = 0
   const unsubscribe = subscribeChanges(() => invalidations++)
   for (const event of ['settings/document-updated', 'llm/adapters-updated', 'connection/reset']) listeners.get(event)()
   assert.equal(invalidations, 3)
   unsubscribe()
+  assert.equal(listeners.size, 0)
+  failOn = 'connection/reset'
+  assert.throws(() => subscribeChanges(() => {}), /Subscription unavailable/)
   assert.equal(listeners.size, 0)
   for (const dispose of cleanup.reverse()) if (typeof dispose === 'function') await dispose()
   assert.equal(namespaceDisposed, true)

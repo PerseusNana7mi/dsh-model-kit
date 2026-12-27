@@ -56,6 +56,7 @@ const models = new Map(
 )
 const listeners = new Set<() => void>()
 if (scenario === 'image-only') models.get('gpt-a')!.input = ['image']
+if (scenario === 'off-only') models.get('gpt-a')!.reasoningEfforts = { off: 'none' }
 harness.removeModel = (id) => {
   models.delete(id)
   for (const listener of listeners) listener()
